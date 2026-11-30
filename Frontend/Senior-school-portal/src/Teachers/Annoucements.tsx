@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import TeacherSidebar from './TeacherSidebar'
+import { apiUrl, authHeaders as baseHeaders, getUser as getStoredUser } from '../api/authApi'
 
 /* ------------------------------------------------------------------ */
 /* Config – adjust to match your backend                               */
 /* ------------------------------------------------------------------ */
-const API_BASE = '/api'
 const REFRESH_MS = 60_000
-const EDITOR_ROLES = ['admin', 'dean'] // can post school-wide / staff, pin, and delete any
+const EDITOR_ROLES = ['hoi', 'deputy'] // can post school-wide / staff, pin, and delete any
 const LONG_BODY = 220 // characters before a message is collapsed
 
 type Priority = 'normal' | 'important' | 'urgent'
@@ -15,6 +15,7 @@ type Filter = 'all' | 'unread' | 'school' | 'class' | 'mine'
 
 interface Announcement {
   id: string
+  streamId?: number | null
   title: string
   body: string
   audience: Audience
@@ -29,8 +30,8 @@ interface Announcement {
 }
 
 interface TeacherClass {
+  streamId: number
   className: string
-  subject: string
 }
 
 interface StoredUser {
@@ -44,16 +45,24 @@ interface StoredUser {
 /* ------------------------------------------------------------------ */
 const getUser = (): StoredUser => {
   try {
-    return JSON.parse(localStorage.getItem('user') || '{}')
+    return (getStoredUser() as unknown as StoredUser) || {}
   } catch {
     return {}
   }
 }
 
-const authHeaders = (): HeadersInit => ({
-  'Content-Type': 'application/json',
-  Authorization: `Bearer ${localStorage.getItem('token') || ''}`,
-})
+const authHeaders = (): HeadersInit => ({ ...baseHeaders(), 'Content-Type': 'application/json' })
+
+/** Pulls a readable message out of a Laravel error response. */
+const readError = async (res: Response, fallback: string) => {
+  try {
+    const d = await res.json()
+    const first = d?.errors ? (Object.values(d.errors)[0] as string[])?.[0] : null
+    return first || d?.message || fallback
+  } catch {
+    return res.status === 401 ? 'Your session has ended. Please sign in again.' : fallback
+  }
+}
 
 const timeAgo = (iso: string) => {
   const diff = Date.now() - new Date(iso).getTime()
@@ -85,11 +94,14 @@ const ComposeModal: React.FC<{
   onClose: () => void
   onSaved: () => void
 }> = ({ classes, canPostWide, onClose, onSaved }) => {
-  const classNames = useMemo(() => [...new Set(classes.map((c) => c.className))], [classes])
+  const classOptions = useMemo(
+    () => [...new Map(classes.map((c) => [c.streamId, c.className])).entries()].map(([streamId, className]) => ({ streamId, className })),
+    [classes],
+  )
 
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
-  const [audience, setAudience] = useState(canPostWide ? 'school' : classNames[0] ? `class:${classNames[0]}` : '')
+  const [audience, setAudience] = useState(canPostWide ? 'school' : classOptions[0] ? `class:${classOptions[0].streamId}` : '')
   const [priority, setPriority] = useState<Priority>('normal')
   const [pinned, setPinned] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -104,19 +116,19 @@ const ComposeModal: React.FC<{
     setSaving(true)
     setError('')
     try {
-      const res = await fetch(`${API_BASE}/announcements`, {
+      const res = await fetch(apiUrl('/announcements'), {
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify({
           title: title.trim(),
           body: body.trim(),
           audience: isClass ? 'class' : audience,
-          className: isClass ? audience.slice(6) : undefined,
+          streamId: isClass ? Number(audience.slice(6)) : undefined,
           priority,
           pinned: canPostWide ? pinned : false,
         }),
       })
-      if (!res.ok) throw new Error((await res.text()) || 'Could not post announcement')
+      if (!res.ok) throw new Error(await readError(res, 'Could not post announcement'))
       onSaved()
       onClose()
     } catch (err) {
@@ -159,12 +171,12 @@ const ComposeModal: React.FC<{
           <label>
             Send to
             <select value={audience} onChange={(e) => setAudience(e.target.value)}>
-              {!canPostWide && classNames.length === 0 && <option value="">No classes assigned</option>}
+              {!canPostWide && classOptions.length === 0 && <option value="">No classes assigned</option>}
               {canPostWide && <option value="school">Whole school</option>}
               {canPostWide && <option value="staff">Staff only</option>}
-              {classNames.map((c) => (
-                <option key={c} value={`class:${c}`}>
-                  Class: {c}
+              {classOptions.map((c) => (
+                <option key={c.streamId} value={`class:${c.streamId}`}>
+                  Class: {c.className}
                 </option>
               ))}
             </select>
@@ -220,8 +232,8 @@ function Announcements() {
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true)
     try {
-      const res = await fetch(`${API_BASE}/announcements`, { headers: authHeaders() })
-      if (!res.ok) throw new Error(`Failed to load announcements (${res.status})`)
+      const res = await fetch(apiUrl('/announcements'), { headers: authHeaders() })
+      if (!res.ok) throw new Error(await readError(res, `Failed to load announcements (${res.status})`))
       const data = await res.json()
       setItems(Array.isArray(data) ? data : data.announcements ?? [])
       setError('')
@@ -244,22 +256,33 @@ function Announcements() {
   }, [load])
 
   useEffect(() => {
-    fetch(`${API_BASE}/classes/mine`, { headers: authHeaders() })
-      .then((r) => (r.ok ? r.json() : []))
-      .then((d) => setClasses(Array.isArray(d) ? d : d.classes ?? []))
+    fetch(apiUrl('/teacher/classes'), { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : { classes: [] }))
+      .then((d) =>
+        setClasses(
+          (d.classes ?? []).map((c: { streamId: number; name: string }) => ({ streamId: c.streamId, className: c.name })),
+        ),
+      )
       .catch(() => setClasses([]))
   }, [])
 
   const markRead = async (id: string) => {
     setItems((prev) => prev.map((a) => (a.id === id ? { ...a, readByMe: true } : a)))
     try {
-      await fetch(`${API_BASE}/announcements/${id}/read`, { method: 'POST', headers: authHeaders() })
+      await fetch(apiUrl(`/announcements/${id}/read`), { method: 'POST', headers: authHeaders() })
     } catch {
       /* non-critical – will resync on next refresh */
     }
   }
 
-  const markAllRead = () => items.filter((a) => !a.readByMe).forEach((a) => markRead(a.id))
+  const markAllRead = async () => {
+    setItems((prev) => prev.map((a) => ({ ...a, readByMe: true })))
+    try {
+      await fetch(apiUrl('/announcements/read-all'), { method: 'POST', headers: authHeaders() })
+    } catch {
+      /* resyncs on next refresh */
+    }
+  }
 
   const toggle = (a: Announcement) => {
     setExpanded((prev) => {
@@ -273,15 +296,15 @@ function Announcements() {
   const remove = async (id: string) => {
     if (!window.confirm('Delete this announcement? This cannot be undone.')) return
     try {
-      const res = await fetch(`${API_BASE}/announcements/${id}`, { method: 'DELETE', headers: authHeaders() })
-      if (!res.ok) throw new Error()
+      const res = await fetch(apiUrl(`/announcements/${id}`), { method: 'DELETE', headers: authHeaders() })
+      if (!res.ok) throw new Error(await readError(res, 'Could not delete the announcement. Please try again.'))
       setItems((prev) => prev.filter((a) => a.id !== id))
-    } catch {
-      setError('Could not delete the announcement. Please try again.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete the announcement. Please try again.')
     }
   }
 
-  const isMine = (a: Announcement) => !!user.id && a.authorId === user.id
+  const isMine = (a: Announcement) => user.id != null && String(a.authorId) === String(user.id)
 
   const counts = useMemo(
     () => ({

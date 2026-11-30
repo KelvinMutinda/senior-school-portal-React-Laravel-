@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
+import { apiUrl, authHeaders, getUser } from "../api/authApi";
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -13,18 +14,28 @@ export interface RosterLearner {
 }
 
 export interface ClassRow {
-  id: string;
+  id: string; // "streamId-subjectId", unique per card
+  streamId: number;
+  subjectId: number | null; // null = a whole class across all subjects (HOI and Deputy)
+  code: string; // short badge text, e.g. "11A"
   name: string;
   subject: string;
   learners: number;
-  mean: number;
-  previousMean: number;
-  attendance: number;
-  marksSubmitted: number; // percent of marks entered for the latest assessment
+  mean: number | null; // null until marks are submitted
+  previousMean: number | null;
+  attendance: number | null; // null until attendance is connected or recorded
+  marksSubmitted: number | null; // percent of the newest exam's marks entered; null = no exam set up yet
   trend: number[]; // class mean over recent assessments, oldest first
-  nextLesson?: string; // e.g. "Today · 8:00 AM · Room 4"
+  nextLesson?: string | null; // e.g. "Today · 8:00 AM · Room 4"
   classTeacher?: boolean;
   roster: RosterLearner[];
+}
+
+interface ClassesMeta {
+  year: string | null;
+  latestExam: string | null;
+  scope: "mine" | "school";
+  note: string | null;
 }
 
 export interface TeacherUser {
@@ -34,6 +45,7 @@ export interface TeacherUser {
 }
 
 export interface ClassesProps {
+  /** Optional. Leave it out and the page loads the signed-in user's classes from GET /teacher/classes. */
   data?: ClassRow[];
   user?: TeacherUser;
   theme?: "light" | "dark";
@@ -63,68 +75,31 @@ const ROUTE = {
 } as const;
 
 /* ------------------------------------------------------------------ */
-/* Sample data (replace with API results)                              */
+/* API                                                                 */
 /* ------------------------------------------------------------------ */
 
-const SAMPLE: ClassRow[] = [
-  {
-    id: "11A",
-    name: "Grade 11A",
-    subject: "Mathematics",
-    learners: 42,
-    mean: 61,
-    previousMean: 60,
-    attendance: 94,
-    marksSubmitted: 100,
-    trend: [54, 57, 58, 60, 61],
-    nextLesson: "Today · 8:00 AM · Room 4",
-    classTeacher: true,
-    roster: [
-      { id: "s1", name: "Achieng Otieno", admNo: "1021" },
-      { id: "s2", name: "Brian Kiptoo", admNo: "1022" },
-      { id: "s3", name: "Cynthia Mwende", admNo: "1023" },
-      { id: "s4", name: "Daniel Njoroge", admNo: "1024" },
-      { id: "s5", name: "Esther Wambui", admNo: "1025" },
-      { id: "s6", name: "Felix Mutua", admNo: "1026" },
-    ],
-  },
-  {
-    id: "11B",
-    name: "Grade 11B",
-    subject: "Mathematics",
-    learners: 40,
-    mean: 57,
-    previousMean: 57,
-    attendance: 92,
-    marksSubmitted: 60,
-    trend: [58, 55, 56, 57, 57],
-    nextLesson: "Today · 2:00 PM · Room 6",
-    roster: [
-      { id: "s7", name: "Grace Akinyi", admNo: "1051" },
-      { id: "s8", name: "Hassan Ali", admNo: "1052" },
-      { id: "s9", name: "Irene Chebet", admNo: "1053" },
-      { id: "s10", name: "James Maina", admNo: "1054" },
-    ],
-  },
-  {
-    id: "12A",
-    name: "Grade 12A",
-    subject: "Physics",
-    learners: 38,
-    mean: 64,
-    previousMean: 63,
-    attendance: 95,
-    marksSubmitted: 80,
-    trend: [59, 60, 62, 63, 64],
-    nextLesson: "Today · 10:20 AM · Lab 1",
-    roster: [
-      { id: "s11", name: "Kevin Omondi", admNo: "0981" },
-      { id: "s12", name: "Lucy Nyambura", admNo: "0982" },
-      { id: "s13", name: "Mark Kariuki", admNo: "0983" },
-      { id: "s14", name: "Naomi Jepkoech", admNo: "0984" },
-    ],
-  },
-];
+async function loadClasses(signal: AbortSignal): Promise<{ meta: ClassesMeta; classes: ClassRow[] }> {
+  const res = await fetch(apiUrl("/teacher/classes"), { headers: authHeaders(), signal });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(
+      body?.message ??
+        (res.status === 401
+          ? "Your session has ended. Please sign in again."
+          : res.status === 403
+            ? "You do not have permission to see classes."
+            : "Something went wrong. Please try again."),
+    );
+  }
+  return body as { meta: ClassesMeta; classes: ClassRow[] };
+}
+
+const ROLE_LABEL: Record<string, string> = {
+  TEACHER: "Subject teacher",
+  HOI: "Head of Institution",
+  DEPUTY: "Deputy",
+  FINANCE: "Finance",
+};
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -147,6 +122,17 @@ function change(d: number, unit = ""): { kind: Kind; label: string } {
   if (r > 0) return { kind: "up", label: `Up ${r}${unit}` };
   if (r < 0) return { kind: "down", label: `Down ${Math.abs(r)}${unit}` };
   return { kind: "flat", label: "No change" };
+}
+
+/** Change in class mean since the previous exam, or a plain note when there is nothing to compare. */
+function classChange(c: ClassRow): { kind: Kind; label: string } {
+  if (c.mean === null || c.previousMean === null) return { kind: "flat", label: "No marks yet" };
+  return change(c.mean - c.previousMean, " pts");
+}
+
+/** Query string other pages can read: ?class=<streamId>&subject=<subjectId> */
+function classQuery(c: ClassRow): string {
+  return `?class=${encodeURIComponent(String(c.streamId))}${c.subjectId !== null ? `&subject=${c.subjectId}` : ""}`;
 }
 
 type SortKey = "name" | "mean" | "attendance" | "marks";
@@ -558,16 +544,17 @@ function ClassCard({
   onGo: (route: string, key: string) => void;
   onRoster: (id: string) => void;
 }) {
-  const ch = change(c.mean - c.previousMean, " pts");
-  const marksDone = c.marksSubmitted >= 100;
-  const lowAtt = c.attendance < 90;
-  const q = `?class=${encodeURIComponent(c.id)}`;
+  const ch = classChange(c);
+  const noExam = c.marksSubmitted === null;
+  const marksDone = c.marksSubmitted !== null && c.marksSubmitted >= 100;
+  const lowAtt = c.attendance !== null && c.attendance < 90;
+  const q = classQuery(c);
 
   return (
     <article className="ss-card cl-card">
       <div className="cl-head">
         <span className="cl-badge" aria-hidden="true">
-          {c.id}
+          {c.code}
         </span>
         <div className="cl-title">
           <h3>{c.name}</h3>
@@ -583,29 +570,30 @@ function ClassCard({
         </div>
         <div>
           <span>Mean</span>
-          <b>{c.mean}%</b>
+          <b>{c.mean === null ? "–" : `${c.mean}%`}</b>
           <small className={`ss-result-change ${ch.kind}`}>{ch.label}</small>
         </div>
         <div className={lowAtt ? "is-low" : ""}>
           <span>Attendance</span>
-          <b>{c.attendance}%</b>
-          <small>{lowAtt ? "Below 90%" : "On track"}</small>
+          <b>{c.attendance === null ? "–" : `${c.attendance}%`}</b>
+          <small>{c.attendance === null ? "Not recorded" : lowAtt ? "Below 90%" : "On track"}</small>
         </div>
       </div>
 
       <div className="cl-line">
         <div className="cl-line-top">
           <span>Marks entered</span>
-          <span className={`ss-tag ${marksDone ? "ok" : "warn"}`}>{marksDone ? "Complete" : `${c.marksSubmitted}%`}</span>
+          <span className={`ss-tag ${noExam ? "muted" : marksDone ? "ok" : "warn"}`}>{noExam ? "No exam yet" : marksDone ? "Complete" : `${c.marksSubmitted}%`}</span>
         </div>
-        <div className="ss-bar" role="progressbar" aria-valuenow={c.marksSubmitted} aria-valuemin={0} aria-valuemax={100} aria-label={`${c.name} marks entered`}>
-          <i style={{ width: `${c.marksSubmitted}%` }} />
+        <div className="ss-bar" role="progressbar" aria-valuenow={c.marksSubmitted ?? 0} aria-valuemin={0} aria-valuemax={100} aria-label={`${c.name} marks entered`}>
+          <i style={{ width: `${c.marksSubmitted ?? 0}%` }} />
         </div>
       </div>
 
       <div className="cl-trend">
         <div>
           <span className="cl-trend-label">Class mean trend</span>
+          {c.trend.length === 0 ? <small className="cl-next">No marks submitted yet</small> : null}
           {c.nextLesson ? (
             <small className="cl-next">
               <Icon name="timetable" size={14} /> {c.nextLesson}
@@ -662,8 +650,8 @@ function ClassTable({
             </thead>
             <tbody>
               {rows.map((c) => {
-                const ch = change(c.mean - c.previousMean, " pts");
-                const q = `?class=${encodeURIComponent(c.id)}`;
+                const ch = classChange(c);
+                const q = classQuery(c);
                 return (
                   <tr key={c.id}>
                     <td>
@@ -673,16 +661,16 @@ function ClassTable({
                     </td>
                     <td className="ss-num">{c.learners}</td>
                     <td className="ss-num">
-                      {c.mean}%
+                      {c.mean === null ? "–" : `${c.mean}%`}
                       <br />
                       <small className={`ss-result-change ${ch.kind}`}>{ch.label}</small>
                     </td>
-                    <td className="ss-num">{c.attendance}%</td>
+                    <td className="ss-num">{c.attendance === null ? "–" : `${c.attendance}%`}</td>
                     <td>
-                      <div className="ss-bar sm" role="progressbar" aria-valuenow={c.marksSubmitted} aria-valuemin={0} aria-valuemax={100} aria-label={`${c.name} marks entered`}>
-                        <i style={{ width: `${c.marksSubmitted}%` }} />
+                      <div className="ss-bar sm" role="progressbar" aria-valuenow={c.marksSubmitted ?? 0} aria-valuemin={0} aria-valuemax={100} aria-label={`${c.name} marks entered`}>
+                        <i style={{ width: `${c.marksSubmitted ?? 0}%` }} />
                       </div>
-                      <small>{c.marksSubmitted}%</small>
+                      <small>{c.marksSubmitted === null ? "No exam yet" : `${c.marksSubmitted}%`}</small>
                     </td>
                     <td>
                       <small>{c.nextLesson ?? "None scheduled"}</small>
@@ -772,7 +760,7 @@ function RosterDrawer({
         )}
 
         <div className="cl-drawer-foot">
-          <button type="button" className="ss-btn ss-btn-primary" onClick={() => onGo(`${ROUTE.students}?class=${encodeURIComponent(cls.id)}`, "students")}>
+          <button type="button" className="ss-btn ss-btn-primary" onClick={() => onGo(`${ROUTE.students}?class=${encodeURIComponent(String(cls.streamId))}`, "students")}>
             Open full learner list
           </button>
         </div>
@@ -785,8 +773,35 @@ function RosterDrawer({
 /* Page                                                                */
 /* ------------------------------------------------------------------ */
 
-export default function Classes({ data = SAMPLE, user, theme = "light", onNavigate, onLogout }: ClassesProps) {
+export default function Classes({ data: dataProp, user, theme = "light", onNavigate, onLogout }: ClassesProps) {
   const navigate = useNavigate();
+
+  const [remote, setRemote] = useState<ClassRow[]>([]);
+  const [meta, setMeta] = useState<ClassesMeta | null>(null);
+  const [loading, setLoading] = useState(!dataProp);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    if (dataProp) return;
+    const ctl = new AbortController();
+    setLoading(true);
+    setLoadError(null);
+    loadClasses(ctl.signal)
+      .then((r) => {
+        setRemote(r.classes);
+        setMeta(r.meta);
+      })
+      .catch((e: Error) => {
+        if (e.name !== "AbortError") setLoadError(e.message);
+      })
+      .finally(() => {
+        if (!ctl.signal.aborted) setLoading(false);
+      });
+    return () => ctl.abort();
+  }, [dataProp, reload]);
+
+  const data = dataProp ?? remote;
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [q, setQ] = useState("");
@@ -795,7 +810,8 @@ export default function Classes({ data = SAMPLE, user, theme = "light", onNaviga
   const [view, setView] = useState<"cards" | "table">("cards");
   const [rosterOf, setRosterOf] = useState<string | null>(null);
 
-  const me: TeacherUser = user ?? { name: "Teacher", roleLabel: "Subject teacher" };
+  const stored = getUser();
+  const me: TeacherUser = user ?? { name: stored?.name ?? "Teacher", roleLabel: ROLE_LABEL[stored?.role ?? "TEACHER"] ?? "Staff" };
 
   const go = (route: string, key: string) => {
     if (onNavigate) onNavigate(route, key);
@@ -813,19 +829,24 @@ export default function Classes({ data = SAMPLE, user, theme = "light", onNaviga
     );
     const sorted = [...filtered];
     sorted.sort((a, b) => {
-      if (sort === "mean") return b.mean - a.mean;
-      if (sort === "attendance") return b.attendance - a.attendance;
-      if (sort === "marks") return a.marksSubmitted - b.marksSubmitted;
+      if (sort === "mean") return (b.mean ?? -1) - (a.mean ?? -1);
+      if (sort === "attendance") return (b.attendance ?? -1) - (a.attendance ?? -1);
+      if (sort === "marks") return (a.marksSubmitted ?? 101) - (b.marksSubmitted ?? 101);
       return a.name.localeCompare(b.name);
     });
     return sorted;
   }, [data, q, subject, sort]);
 
-  const totalLearners = sum(data.map((c) => c.learners));
-  const weighted = (pick: (c: ClassRow) => number) => (totalLearners ? Math.round(sum(data.map((c) => pick(c) * c.learners)) / totalLearners) : 0);
+  // A learner who is in two of your classes counts once.
+  const totalLearners = useMemo(() => new Set(data.flatMap((c) => c.roster.map((l) => l.id))).size || sum(data.map((c) => c.learners)), [data]);
+  const weighted = (pick: (c: ClassRow) => number | null): number | null => {
+    const have = data.filter((c) => pick(c) !== null && c.learners > 0);
+    const n = sum(have.map((c) => c.learners));
+    return n ? Math.round((sum(have.map((c) => (pick(c) as number) * c.learners)) / n) * 10) / 10 : null;
+  };
   const avgMean = weighted((c) => c.mean);
   const avgAttendance = weighted((c) => c.attendance);
-  const marksPending = data.filter((c) => c.marksSubmitted < 100).length;
+  const marksPending = data.filter((c) => c.marksSubmitted !== null && c.marksSubmitted < 100).length;
 
   const menu = useMemo(() => buildMenu({ marks: marksPending }), [marksPending]);
   const dateLabel = new Date().toLocaleDateString("en-KE", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
@@ -851,7 +872,12 @@ export default function Classes({ data = SAMPLE, user, theme = "light", onNaviga
         <main className="ss-content" id="main">
           <div className="ss-sec-head">
             <h2>My classes</h2>
-            <p>Every class you teach, with its latest numbers and the shortcuts you use most.</p>
+            <p>
+              {meta?.scope === "school"
+                ? "Every class in the school, with its latest numbers and the shortcuts you use most."
+                : "Every class you teach, with its latest numbers and the shortcuts you use most."}
+              {meta?.year ? ` Year ${meta.year}.` : ""}
+            </p>
           </div>
 
           <section className="ss-kpis" aria-label="Summary">
@@ -873,15 +899,15 @@ export default function Classes({ data = SAMPLE, user, theme = "light", onNaviga
               <span className="ss-kpi-label">
                 <Icon name="results" size={16} /> Average mean
               </span>
-              <b>{avgMean}%</b>
-              <small>Weighted by class size</small>
+              <b>{avgMean === null ? "–" : `${avgMean}%`}</b>
+              <small>{meta?.latestExam ? `Latest: ${meta.latestExam}, weighted by class size` : "Weighted by class size"}</small>
             </article>
             <article className="ss-card ss-kpi">
               <span className="ss-kpi-label">
                 <Icon name="attendance" size={16} /> Average attendance
               </span>
-              <b>{avgAttendance}%</b>
-              <small>{marksPending ? `${marksPending} ${marksPending === 1 ? "class has" : "classes have"} marks still to enter` : "All marks entered"}</small>
+              <b>{avgAttendance === null ? "–" : `${avgAttendance}%`}</b>
+              <small>{marksPending ? `${marksPending} ${marksPending === 1 ? "class has" : "classes have"} marks still to enter` : data.length ? "All marks entered" : "No classes yet"}</small>
             </article>
           </section>
 
@@ -922,10 +948,25 @@ export default function Classes({ data = SAMPLE, user, theme = "light", onNaviga
           </section>
 
           <p className="ss-count" role="status">
-            Showing {rows.length} of {data.length} {data.length === 1 ? "class" : "classes"}
+            {loading ? "Loading your classes…" : `Showing ${rows.length} of ${data.length} ${data.length === 1 ? "class" : "classes"}`}
           </p>
 
-          {rows.length === 0 ? (
+          {loadError ? (
+            <div className="ss-card cl-empty" role="alert">
+              <Icon name="close" size={28} />
+              <h3>Could not load your classes</h3>
+              <p>{loadError}</p>
+              <button type="button" className="ss-btn" onClick={() => setReload((n) => n + 1)}>
+                Try again
+              </button>
+            </div>
+          ) : loading && data.length === 0 ? null : data.length === 0 ? (
+            <div className="ss-card cl-empty">
+              <Icon name="classes" size={28} />
+              <h3>No classes yet</h3>
+              <p>{meta?.note ?? "No classes are assigned to you yet."}</p>
+            </div>
+          ) : rows.length === 0 ? (
             <div className="ss-card cl-empty">
               <Icon name="classes" size={28} />
               <h3>No classes match</h3>

@@ -60,6 +60,10 @@ export function serviceLength(iso: string | null, today = new Date()): string | 
   return parts.join(' ')
 }
 
+/** "1 year 10 months" becomes "1 yr 10 mo" so it fits a stat box. */
+const shortService = (text: string | null) =>
+  text ? text.replace(/ years?/, ' yr').replace(/ months?/, ' mo') : null
+
 const initialsOf = (p: Pick<TeacherProfileData, 'firstName' | 'lastName'>) =>
   `${p.firstName?.charAt(0) ?? ''}${p.lastName?.charAt(0) ?? ''}`.toUpperCase() || 'T'
 
@@ -105,25 +109,28 @@ export function ProfileView({ profile }: { profile: TeacherProfileData }) {
   const fullName = [profile.firstName, profile.middleName, profile.lastName].filter(Boolean).join(' ')
   const teaching = profile.teaching ?? []
   const classCount = useMemo(() => new Set(teaching.flatMap((t) => t.classes)).size, [teaching])
-  const served = serviceLength(profile.dateOfEmployment)
+  const served = shortService(serviceLength(profile.dateOfEmployment))
   const subline = [profile.designation, profile.department].filter(Boolean).join(' · ')
 
   return (
     <>
       {/* Identity */}
       <section className="tp-hero" aria-label="Teacher summary">
-        <div className="tp-avatar" aria-hidden="true">
-          {initialsOf(profile)}
-        </div>
-        <div className="tp-hero-main">
-          <h2>{fullName}</h2>
-          {subline && <p className="tp-sub">{subline}</p>}
-          <div className="tp-badges">
-            {profile.isHod && <span className="tp-badge gold">Head of department</span>}
-            {profile.employmentType && <span className="tp-badge">{profile.employmentType}</span>}
-            {profile.staffNumber && <span className="tp-badge muted">Staff no. {profile.staffNumber}</span>}
+        <div className="tp-hero-id">
+          <div className="tp-avatar" aria-hidden="true">
+            {initialsOf(profile)}
+          </div>
+          <div className="tp-hero-main">
+            <h2>{fullName}</h2>
+            {subline && <p className="tp-sub">{subline}</p>}
+            <div className="tp-badges">
+              {profile.isHod && <span className="tp-badge gold">Head of department</span>}
+              {profile.employmentType && <span className="tp-badge">{profile.employmentType}</span>}
+              {profile.staffNumber && <span className="tp-badge muted">Staff no. {profile.staffNumber}</span>}
+            </div>
           </div>
         </div>
+
         <dl className="tp-stats">
           <div>
             <dt>Subjects</dt>
@@ -135,7 +142,7 @@ export function ProfileView({ profile }: { profile: TeacherProfileData }) {
           </div>
           <div>
             <dt>Time at school</dt>
-            <dd className="small">{served ?? '—'}</dd>
+            <dd className={served && served.length > 12 ? 'small' : undefined}>{served ?? '—'}</dd>
           </div>
         </dl>
       </section>

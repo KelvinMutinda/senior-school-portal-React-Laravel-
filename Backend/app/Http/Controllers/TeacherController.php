@@ -168,6 +168,23 @@ class TeacherController extends Controller
     }
 
     /**
+     * The academic year marked current (academic_years.is_current = 1).
+     * Teaching assignments and class teachers are both stored per academic year.
+     */
+    private function currentYearId(string $errorKey): int
+    {
+        $yearId = DB::table('academic_years')->where('is_current', true)->value('id');
+
+        if (! $yearId) {
+            throw ValidationException::withMessages([
+                $errorKey => 'No current academic year is set. Mark one academic year as current first.',
+            ]);
+        }
+
+        return (int) $yearId;
+    }
+
+    /**
      * All streams keyed by class code, e.g. "10B" => Stream.
      * Only the digits of the grade name are used, so "Grade 10", "Form 10" and "10" all give "10".
      *
@@ -190,13 +207,7 @@ class TeacherController extends Controller
      */
     private function syncTeachingAssignments(StaffProfile $profile, array $assignments): void
     {
-        $yearId = DB::table('academic_years')->where('is_current', true)->value('id');
-
-        if (! $yearId) {
-            throw ValidationException::withMessages([
-                'assignments' => 'No current academic year is set. Mark one academic year as current first.',
-            ]);
-        }
+        $yearId = $this->currentYearId('assignments');
 
         $subjects = Subject::whereIn('name', collect($assignments)->pluck('subject'))->get()->keyBy('name');
         $streams  = $this->streamsByCode();
@@ -238,8 +249,9 @@ class TeacherController extends Controller
     }
 
     /**
-     * Assumes streams(grade_id, name, class_teacher_id).
-     * If class teachers are stored per academic year, create that row here instead.
+     * Makes the teacher the class teacher of one class for the current academic year,
+     * by adding a class_teachers row (academic_year_id, stream_id, staff_profile_id).
+     * The Attendance page reads this same table to decide who may take a class register.
      */
     private function assignClassTeacher(StaffProfile $profile, string $class): void
     {
@@ -249,10 +261,23 @@ class TeacherController extends Controller
             throw ValidationException::withMessages(['class_teacher_of' => "Grade {$class} does not exist."]);
         }
 
-        if ($stream->class_teacher_id) {
+        $yearId = $this->currentYearId('class_teacher_of');
+
+        $taken = DB::table('class_teachers')
+            ->where('academic_year_id', $yearId)
+            ->where('stream_id', $stream->id)
+            ->exists();
+
+        if ($taken) {
             throw ValidationException::withMessages(['class_teacher_of' => "Grade {$class} already has a class teacher."]);
         }
 
-        $stream->forceFill(['class_teacher_id' => $profile->id])->save();
+        DB::table('class_teachers')->insert([
+            'academic_year_id' => $yearId,
+            'stream_id'        => $stream->id,
+            'staff_profile_id' => $profile->id,
+            'created_at'       => now(),
+            'updated_at'       => now(),
+        ]);
     }
 }

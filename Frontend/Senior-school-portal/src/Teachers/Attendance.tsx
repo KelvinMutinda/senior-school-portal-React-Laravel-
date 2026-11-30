@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { ApiError, apiUrl, authHeaders, clearSession, getUser } from "../api/authApi"; // <- adjust this path to where authApi.ts lives
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -25,7 +26,6 @@ export interface RecentRegister {
 export interface RegisterClass {
   id: string;
   name: string;
-  subject: string;
   learners: RegisterLearner[];
   recent?: RecentRegister[];
 }
@@ -33,7 +33,6 @@ export interface RegisterClass {
 export interface SaveRegisterRequest {
   classId: string;
   date: string;
-  period: string;
   records: Record<string, { status: AttendanceStatus; note?: string }>;
 }
 
@@ -44,14 +43,62 @@ export interface TeacherUser {
 }
 
 export interface AttendanceProps {
+  /** Optional override (for testing). When omitted, the page loads the teacher's class register from the API. */
   data?: RegisterClass[];
   user?: TeacherUser;
   theme?: "light" | "dark";
-  /** Called when the register is saved. Throw to show an error message. */
+  /** Optional. When given, it is called instead of the API to save the register. Throw to show an error message. */
   onSave?: (request: SaveRegisterRequest) => void | Promise<void>;
   /** Optional. If omitted, react-router's navigate() is used. */
   onNavigate?: (route: string, key: string) => void;
   onLogout?: () => void;
+}
+
+/* ------------------------------------------------------------------ */
+/* API                                                                 */
+/* ------------------------------------------------------------------ */
+
+interface SavedRegister {
+  saved: boolean;
+  savedAt: string | null;
+  records: Record<string, { status: AttendanceStatus; note: string | null }>;
+}
+
+async function readError(res: Response, fallback: string): Promise<ApiError> {
+  let message = fallback;
+  try {
+    const body = await res.json();
+    const firstValidation = body?.errors ? (Object.values(body.errors as Record<string, string[]>)[0]?.[0] ?? null) : null;
+    message = firstValidation ?? body?.message ?? fallback;
+  } catch {
+    /* response was not JSON */
+  }
+  return new ApiError(message, res.status);
+}
+
+async function fetchClasses(signal: AbortSignal): Promise<RegisterClass[]> {
+  const res = await fetch(apiUrl("/teacher/attendance/classes"), { signal, headers: authHeaders() });
+  if (!res.ok) throw await readError(res, "Could not load your classes.");
+  const json = await res.json();
+  return (json.classes ?? []) as RegisterClass[];
+}
+
+async function fetchRegister(streamId: string, date: string, signal: AbortSignal): Promise<SavedRegister> {
+  const qs = new URLSearchParams({ stream_id: streamId, date });
+  const res = await fetch(apiUrl(`/teacher/attendance/register?${qs.toString()}`), { signal, headers: authHeaders() });
+  if (!res.ok) throw await readError(res, "Could not load the saved register.");
+  return (await res.json()) as SavedRegister;
+}
+
+async function postRegister(req: SaveRegisterRequest): Promise<{ savedAt: string | null }> {
+  const res = await fetch(apiUrl("/teacher/attendance/register"), {
+    method: "POST",
+    headers: { ...authHeaders(), "Content-Type": "application/json" },
+    body: JSON.stringify({ stream_id: Number(req.classId), date: req.date, records: req.records }),
+  });
+  if (!res.ok) throw await readError(res, "The register could not be saved. Check your connection and try again.");
+  const json = await res.json();
+  return { savedAt: json?.savedAt ?? null };
 }
 
 /* ------------------------------------------------------------------ */
@@ -74,59 +121,6 @@ const ROUTE = {
   announcements: "/Announcements",
 } as const;
 
-/* ------------------------------------------------------------------ */
-/* Sample data (replace with API results)                              */
-/* ------------------------------------------------------------------ */
-
-const SAMPLE: RegisterClass[] = [
-  {
-    id: "11A",
-    name: "Grade 11A",
-    subject: "Mathematics",
-    learners: [
-      { id: "s1", name: "Achieng Otieno", admNo: "1021" },
-      { id: "s2", name: "Brian Kiptoo", admNo: "1022", absencesThisTerm: 4 },
-      { id: "s3", name: "Cynthia Mwende", admNo: "1023" },
-      { id: "s4", name: "Daniel Njoroge", admNo: "1024" },
-      { id: "s5", name: "Esther Wambui", admNo: "1025", absencesThisTerm: 3 },
-      { id: "s6", name: "Felix Mutua", admNo: "1026" },
-    ],
-    recent: [
-      { date: "2026-11-18", period: "Lesson 1", present: 40, total: 42 },
-      { date: "2026-11-17", period: "Lesson 1", present: 41, total: 42 },
-      { date: "2026-11-16", period: "Lesson 2", present: 38, total: 42 },
-    ],
-  },
-  {
-    id: "11B",
-    name: "Grade 11B",
-    subject: "Mathematics",
-    learners: [
-      { id: "s7", name: "Grace Akinyi", admNo: "1051" },
-      { id: "s8", name: "Hassan Ali", admNo: "1052" },
-      { id: "s9", name: "Irene Chebet", admNo: "1053", absencesThisTerm: 5 },
-      { id: "s10", name: "James Maina", admNo: "1054" },
-    ],
-    recent: [
-      { date: "2026-11-18", period: "Lesson 5", present: 36, total: 40 },
-      { date: "2026-11-17", period: "Lesson 5", present: 37, total: 40 },
-    ],
-  },
-  {
-    id: "12A",
-    name: "Grade 12A",
-    subject: "Physics",
-    learners: [
-      { id: "s11", name: "Kevin Omondi", admNo: "0981" },
-      { id: "s12", name: "Lucy Nyambura", admNo: "0982" },
-      { id: "s13", name: "Mark Kariuki", admNo: "0983" },
-      { id: "s14", name: "Naomi Jepkoech", admNo: "0984" },
-    ],
-    recent: [{ date: "2026-11-18", period: "Lesson 3", present: 37, total: 38 }],
-  },
-];
-
-const PERIODS = ["Morning register", "Lesson 1", "Lesson 2", "Lesson 3", "Lesson 4", "Lesson 5", "Lesson 6", "Lesson 7", "Lesson 8"];
 const STATUSES: AttendanceStatus[] = ["P", "A", "L", "E"];
 const STATUS_LABEL: Record<AttendanceStatus, string> = { P: "Present", A: "Absent", L: "Late", E: "Excused" };
 const NOTE_HINT: Record<AttendanceStatus, string> = {
@@ -139,6 +133,7 @@ const NOTE_HINT: Record<AttendanceStatus, string> = {
 type Rec = { status: AttendanceStatus; note: string };
 type Sheet = Record<string, Rec>;
 type Filter = "all" | "unmarked" | AttendanceStatus;
+type LoadStatus = "loading" | "ready" | "error";
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -163,6 +158,9 @@ const longDate = (iso: string) =>
   new Date(`${iso}T00:00:00`).toLocaleDateString("en-KE", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
 const shortDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-KE", { weekday: "short", day: "numeric", month: "short" });
+
+const timeLabel = (iso: string | null) =>
+  new Date(iso ?? Date.now()).toLocaleTimeString("en-KE", { hour: "numeric", minute: "2-digit" });
 
 const pct = (n: number, d: number) => (d ? Math.round((n / d) * 100) : 0);
 
@@ -542,16 +540,54 @@ function Header({
 /* Page                                                                */
 /* ------------------------------------------------------------------ */
 
-export default function Attendance({ data = SAMPLE, user, theme = "light", onSave, onNavigate, onLogout }: AttendanceProps) {
+export default function Attendance({ data, user, theme = "light", onSave, onNavigate, onLogout }: AttendanceProps) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
 
-  const initialClass = data.find((c) => c.id === params.get("class"))?.id ?? data[0]?.id ?? "";
+  /* Loading the class teacher's classes */
+  const [classes, setClasses] = useState<RegisterClass[]>(data ?? []);
+  const [status, setStatus] = useState<LoadStatus>(data ? "ready" : "loading");
+  const [loadError, setLoadError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+
+  const handleAuth = (err: unknown) => {
+    if (err instanceof ApiError && err.status === 401) {
+      clearSession(); // token is missing, expired or revoked
+      onLogout?.();
+    }
+  };
+
+  useEffect(() => {
+    if (data) {
+      setClasses(data);
+      setStatus("ready");
+      return;
+    }
+
+    const controller = new AbortController();
+    setStatus("loading");
+    setLoadError("");
+
+    fetchClasses(controller.signal)
+      .then((result) => {
+        setClasses(result);
+        setStatus("ready");
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        handleAuth(err);
+        setLoadError(err instanceof Error ? err.message : "Could not load your classes.");
+        setStatus("error");
+      });
+
+    return () => controller.abort();
+    // onLogout is intentionally left out so a new function identity does not refetch
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, reloadKey]);
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [classId, setClassId] = useState(initialClass);
+  const [selectedId, setSelectedId] = useState(params.get("class") ?? "");
   const [date, setDate] = useState(todayISO());
-  const [period, setPeriod] = useState(PERIODS[1]);
   const [filter, setFilter] = useState<Filter>("all");
   const [q, setQ] = useState("");
   const [sheets, setSheets] = useState<Record<string, Sheet>>({});
@@ -559,18 +595,62 @@ export default function Attendance({ data = SAMPLE, user, theme = "light", onSav
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const me: TeacherUser = user ?? { name: "Teacher", roleLabel: "Subject teacher" };
+  /* A saved register for the chosen class and day is loaded once, then kept in memory */
+  const loadedKeys = useRef<Set<string>>(new Set());
+  const [regLoading, setRegLoading] = useState(false);
+  const [regError, setRegError] = useState<string | null>(null);
+  const [regReload, setRegReload] = useState(0);
+
+  const signedIn = getUser();
+  const me: TeacherUser = user ?? { name: signedIn?.name ?? "Teacher", roleLabel: "Subject teacher" };
   const go = (route: string, key: string) => {
     if (onNavigate) onNavigate(route, key);
     else navigate(route);
   };
 
-  const cls = data.find((c) => c.id === classId) ?? null;
+  // Falls back to the first class when the URL's class is missing or not one of this teacher's
+  const cls = classes.find((c) => c.id === selectedId) ?? classes[0] ?? null;
+  const classId = cls?.id ?? "";
   const learners = cls?.learners ?? [];
-  const key = `${classId}|${date}|${period}`;
+  const key = `${classId}|${date}`;
   const sheet: Sheet = sheets[key] ?? {};
   const isSaved = Boolean(savedAt[key]);
   const today = todayISO();
+
+  useEffect(() => {
+    if (data || status !== "ready" || !classId) return;
+
+    if (loadedKeys.current.has(key)) {
+      setRegLoading(false);
+      return;
+    }
+
+    const k = key;
+    const controller = new AbortController();
+    setRegLoading(true);
+    setRegError(null);
+
+    fetchRegister(classId, date, controller.signal)
+      .then((reg) => {
+        loadedKeys.current.add(k);
+        const next: Sheet = {};
+        Object.entries(reg.records).forEach(([id, r]) => {
+          next[id] = { status: r.status, note: r.note ?? "" };
+        });
+        if (Object.keys(next).length) setSheets((s) => ({ ...s, [k]: next }));
+        if (reg.saved) setSavedAt((s) => ({ ...s, [k]: timeLabel(reg.savedAt) }));
+        setRegLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        handleAuth(err);
+        setRegError(err instanceof Error ? err.message : "Could not load the saved register.");
+        setRegLoading(false);
+      });
+
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, status, classId, date, key, regReload]);
 
   /* Counts */
   const counts = useMemo(() => {
@@ -609,11 +689,11 @@ export default function Attendance({ data = SAMPLE, user, theme = "light", onSav
     });
   };
 
-  const setStatus = (id: string, status: AttendanceStatus) => {
+  const setStatusFor = (id: string, st: AttendanceStatus) => {
     touch();
     setSheets((s) => ({
       ...s,
-      [key]: { ...(s[key] ?? {}), [id]: { status, note: status === "P" ? "" : s[key]?.[id]?.note ?? "" } },
+      [key]: { ...(s[key] ?? {}), [id]: { status: st, note: st === "P" ? "" : s[key]?.[id]?.note ?? "" } },
     }));
   };
 
@@ -648,14 +728,14 @@ export default function Attendance({ data = SAMPLE, user, theme = "light", onSav
   };
 
   const changeClass = (id: string) => {
-    setClassId(id);
+    setSelectedId(id);
     setFilter("all");
     setError(null);
     setParams({ class: id }, { replace: true });
   };
 
   const save = async () => {
-    if (!cls || !complete || saving) return;
+    if (!cls || !complete || saving || regLoading) return;
     setSaving(true);
     setError(null);
     try {
@@ -664,9 +744,24 @@ export default function Attendance({ data = SAMPLE, user, theme = "light", onSav
         const r = sheet[l.id];
         if (r) records[l.id] = { status: r.status, note: r.note.trim() || undefined };
       });
-      await onSave?.({ classId: cls.id, date, period, records });
-      setSavedAt((s) => ({ ...s, [key]: new Date().toLocaleTimeString("en-KE", { hour: "numeric", minute: "2-digit" }) }));
+      const request: SaveRegisterRequest = { classId: cls.id, date, records };
+
+      let when: string | null = null;
+      if (onSave) await onSave(request);
+      else when = (await postRegister(request)).savedAt;
+
+      setSavedAt((s) => ({ ...s, [key]: timeLabel(when) }));
+
+      // Quietly refresh the recent registers and the absence flags
+      if (!data) {
+        fetchClasses(new AbortController().signal)
+          .then(setClasses)
+          .catch(() => {
+            /* the saved register is already safe; the list refreshes next visit */
+          });
+      }
     } catch (e) {
+      handleAuth(e);
       setError(e instanceof Error && e.message ? e.message : "The register could not be saved. Check your connection and try again.");
     } finally {
       setSaving(false);
@@ -705,7 +800,7 @@ export default function Attendance({ data = SAMPLE, user, theme = "light", onSav
           title="Attendance"
           dateLabel={headerDate}
           user={me}
-          action={{ label: saving ? "Saving..." : isSaved ? "Saved" : "Save register", onClick: save, disabled: !complete || saving || isSaved }}
+          action={{ label: saving ? "Saving..." : isSaved ? "Saved" : "Save register", onClick: save, disabled: status !== "ready" || !complete || saving || isSaved || regLoading }}
           onOpenMenu={() => setSidebarOpen(true)}
           onSearch={setQ}
           onGo={go}
@@ -715,74 +810,87 @@ export default function Attendance({ data = SAMPLE, user, theme = "light", onSav
         <main className="ss-content" id="main">
           <div className="ss-sec-head">
             <h2>Mark register</h2>
-            <p>Choose the class, date and lesson, mark every learner, then save.</p>
+            <p>Choose the class and date, mark every learner, then save. Only the class teacher can take a class register.</p>
           </div>
 
-          {/* Session picker */}
-          <section className="ss-card rg-controls" aria-label="Register details">
-            <label className="ss-lab">
-              Class
-              <select className="ss-input" value={classId} onChange={(e) => changeClass(e.target.value)}>
-                {data.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} · {c.subject}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="ss-lab">
-              Date
-              <input
-                className="ss-input"
-                type="date"
-                value={date}
-                max={today}
-                onChange={(e) => {
-                  if (e.target.value) {
-                    setDate(e.target.value);
-                    setFilter("all");
-                    setError(null);
-                  }
-                }}
-              />
-            </label>
-            <label className="ss-lab">
-              Lesson
-              <select
-                className="ss-input"
-                value={period}
-                onChange={(e) => {
-                  setPeriod(e.target.value);
-                  setFilter("all");
-                  setError(null);
-                }}
-              >
-                {PERIODS.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="rg-controls-info">
-              <strong>{cls ? cls.name : "No class"}</strong>
-              <small>
-                {longDate(date)} · {period}
-              </small>
+          {status === "loading" ? (
+            <div className="ss-card rg-empty" role="status" aria-live="polite">
+              <Icon name="attendance" size={28} />
+              <h3>Loading your class register</h3>
+              <p>Fetching your classes and learners.</p>
             </div>
-          </section>
-
-          {!cls ? (
+          ) : status === "error" ? (
+            <div className="ss-card rg-empty" role="alert">
+              <Icon name="close" size={28} />
+              <h3>Could not load your classes</h3>
+              <p>{loadError}</p>
+              <button type="button" className="ss-btn" onClick={() => setReloadKey((k) => k + 1)}>
+                Try again
+              </button>
+            </div>
+          ) : !cls ? (
             <div className="ss-card rg-empty">
               <Icon name="attendance" size={28} />
-              <h3>No classes assigned</h3>
-              <p>When you are assigned classes, their registers appear here.</p>
+              <h3>No class to take attendance for</h3>
+              <p>You are not the class teacher of any class this year. Registers are taken by the class teacher.</p>
               <button type="button" className="ss-btn" onClick={() => go(ROUTE.classes, "classes")}>
                 Go to My classes
               </button>
             </div>
           ) : (
             <>
+              {/* Session picker */}
+              <section className="ss-card rg-controls" aria-label="Register details">
+                <label className="ss-lab">
+                  Class
+                  <select className="ss-input" value={classId} onChange={(e) => changeClass(e.target.value)}>
+                    {classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="ss-lab">
+                  Date
+                  <input
+                    className="ss-input"
+                    type="date"
+                    value={date}
+                    max={today}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        setDate(e.target.value);
+                        setFilter("all");
+                        setError(null);
+                      }
+                    }}
+                  />
+                </label>
+                <div className="rg-controls-info">
+                  <strong>{cls.name}</strong>
+                  <small>{longDate(date)}</small>
+                </div>
+              </section>
+
+              {regLoading ? (
+                <p className="ss-sent" role="status">
+                  Loading the saved register for this day...
+                </p>
+              ) : null}
+
+              {regError ? (
+                <div className="rg-banner is-err" role="alert">
+                  <div>
+                    <strong>Could not load the saved register</strong>
+                    <small>{regError}</small>
+                  </div>
+                  <button type="button" className="ss-btn ss-btn-sm" onClick={() => setRegReload((n) => n + 1)}>
+                    Try again
+                  </button>
+                </div>
+              ) : null}
+
               {isSaved ? (
                 <div className="rg-banner is-ok" role="status">
                   <span className="rg-banner-icon">
@@ -838,10 +946,10 @@ export default function Attendance({ data = SAMPLE, user, theme = "light", onSav
                     {cls.name} register · {shortDate(date)}
                   </h3>
                   <div className="rg-head-actions">
-                    <button type="button" className="ss-btn ss-btn-sm" onClick={markRemainingPresent} disabled={unmarked === 0}>
+                    <button type="button" className="ss-btn ss-btn-sm" onClick={markRemainingPresent} disabled={unmarked === 0 || regLoading}>
                       Mark remaining present
                     </button>
-                    <button type="button" className="ss-link-btn" onClick={resetSheet} disabled={marked === 0}>
+                    <button type="button" className="ss-link-btn" onClick={resetSheet} disabled={marked === 0 || regLoading}>
                       Clear
                     </button>
                   </div>
@@ -867,7 +975,7 @@ export default function Attendance({ data = SAMPLE, user, theme = "light", onSav
                           </div>
                           <div className="ss-seg rg-seg" role="group" aria-label={`Attendance for ${l.name}`}>
                             {STATUSES.map((s) => (
-                              <button key={s} type="button" data-s={s} className={r?.status === s ? "is-on" : ""} aria-pressed={r?.status === s} title={STATUS_LABEL[s]} onClick={() => setStatus(l.id, s)}>
+                              <button key={s} type="button" data-s={s} className={r?.status === s ? "is-on" : ""} aria-pressed={r?.status === s} title={STATUS_LABEL[s]} disabled={regLoading} onClick={() => setStatusFor(l.id, s)}>
                                 <span className="rg-l">{s}</span>
                                 <span className="rg-full">{STATUS_LABEL[s]}</span>
                               </button>
@@ -898,9 +1006,6 @@ export default function Attendance({ data = SAMPLE, user, theme = "light", onSav
                 <section className="ss-card ss-panel" aria-labelledby="rg-recent">
                   <header>
                     <h3 id="rg-recent">Recent registers · {cls.name}</h3>
-                    <button type="button" className="ss-link-btn" onClick={() => go(`${ROUTE.progress}?class=${encodeURIComponent(cls.id)}`, "progress")}>
-                      Attendance records
-                    </button>
                   </header>
                   <ul className="ss-list">
                     {cls.recent.map((r) => {
@@ -935,7 +1040,7 @@ export default function Attendance({ data = SAMPLE, user, theme = "light", onSav
                   <button type="button" className="ss-btn" onClick={() => go(ROUTE.classes, "classes")}>
                     Back to classes
                   </button>
-                  <button type="button" className="ss-btn ss-btn-primary" onClick={save} disabled={!complete || saving || isSaved}>
+                  <button type="button" className="ss-btn ss-btn-primary" onClick={save} disabled={!complete || saving || isSaved || regLoading}>
                     {saving ? "Saving..." : isSaved ? "Saved" : "Save register"}
                   </button>
                 </div>
