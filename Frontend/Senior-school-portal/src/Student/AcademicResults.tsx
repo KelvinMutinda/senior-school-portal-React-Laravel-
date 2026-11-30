@@ -1,146 +1,108 @@
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import {
-  LearnerShell,
-  SAMPLE_DATA,
-  avg,
-  bandFor,
-  buildProgress,
-  change,
-  fmtDate,
-  ordinal,
-  sum,
-} from "./LearnerDashboard";
-import type { DownloadKind, ExamRecord, LearnerDashboardData } from "./LearnerDashboard";
+import { LearnerShell } from "./LearnerDashboard";
+import type { LearnerDashboardData } from "./LearnerDashboard";
+import { fetchLearnerResults, groupByTerm } from "./learnerResults";
+import type { ExamResult, LearnerResults } from "./learnerResults";
+import { saveTranscriptPdf } from "./learnerTranscriptPdf";
 
-/* Styles come from App.css (sections 6 and 13, academic transcript block). */
 
-const sampleLoad = () => new Promise<ExamRecord[]>((resolve) => setTimeout(() => resolve(SAMPLE_DATA.exams), 500));
+
 
 export interface AcademicResultsProps {
-  loadExams?: () => Promise<ExamRecord[]>;
+  /** Defaults to the real API call. Pass your own in tests. */
+  loadResults?: () => Promise<LearnerResults>;
   learner?: LearnerDashboardData["learner"];
   unread?: number;
   logoSrc?: string;
-  /** Called for report card downloads that have no direct url. id is the exam id, or "all". */
-  onDownload?: (kind: DownloadKind, id: string) => void;
+  schoolName?: string;
 }
 
 /* ------------------------------------------------------------------ */
-/* Helpers                                                             */
+/* Helpers (exported so they can be unit tested)                       */
 /* ------------------------------------------------------------------ */
 
-const yearOf = (e: ExamRecord) => e.date.slice(0, 4);
-const termOf = (e: ExamRecord) => e.term.match(/Term\s*\d/i)?.[0].replace(/\s+/, " ") ?? e.term;
+export const fmt = (n: number | null | undefined) => (typeof n === "number" ? n.toFixed(1) : "–");
 
-function typeOf(e: ExamRecord): string {
-  if (e.type) return e.type;
-  const n = e.name.toLowerCase();
-  if (n.includes("opener")) return "Opener";
-  if (n.includes("cat")) return "CAT";
-  if (n.includes("mid")) return "Mid-term";
-  if (n.includes("end of term") || n.includes("end-term")) return "End of term";
-  return "Other";
+export function ordinal(n: number | null): string {
+  if (n === null) return "–";
+  const v = n % 100;
+  if (v >= 11 && v <= 13) return `${n}th`;
+  return `${n}${["th", "st", "nd", "rd"][n % 10 > 3 ? 0 : n % 10]}`;
 }
 
-/** Colour tone for a score. Only affects colour, the label still comes from bandFor. */
-const tone = (n: number) => (n >= 75 ? "a" : n >= 50 ? "b" : n >= 25 ? "c" : "d");
-const clamp = (n: number) => Math.min(100, Math.max(0, n));
-
-interface Filters {
-  year: string;
-  term: string;
-  type: string;
+export function fmtDate(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(`${iso}T12:00:00`);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-KE", { day: "numeric", month: "short", year: "numeric" });
 }
-const ALL = "All";
+
+const levelClass = (level: string | null) => (level ? `ar2-lv ar2-lv-${level.toLowerCase()}` : "ar2-lv");
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
 /* ------------------------------------------------------------------ */
-/* Small pieces                                                        */
+/* One exam table                                                      */
 /* ------------------------------------------------------------------ */
 
-function Delta({ value, unit = "" }: { value: number; unit?: string }) {
-  const r = Math.round(value * 10) / 10;
-  if (r === 0) return <span className="ss-ar-delta is-flat">0{unit}</span>;
+function ExamTable({ exam, current }: { exam: ExamResult; current: boolean }) {
   return (
-    <span className={`ss-ar-delta ${r > 0 ? "is-up" : "is-down"}`}>
-      <span aria-hidden="true">{r > 0 ? "▲" : "▼"}</span>
-      <span className="ss-sr">{r > 0 ? "Up " : "Down "}</span>
-      {Math.abs(r)}
-      {unit}
-    </span>
-  );
-}
+    <article className="ar2-exam" aria-label={exam.name}>
+      <header>
+        <div>
+          <h4>
+            {exam.name}
+            {current ? <span className="ar2-badge">Latest</span> : null}
+          </h4>
+          <p>
+            {[fmtDate(exam.date), exam.className].filter(Boolean).join(" · ")}
+          </p>
+        </div>
+        <div className="ar2-mean">
+          <b>{fmt(exam.mean)}%</b>
+          <span className={levelClass(exam.level)}>{exam.code ?? "–"}</span>
+        </div>
+      </header>
 
-function Meter({ score, stream }: { score: number; stream: number }) {
-  return (
-    <div className="ss-ar-score">
-      <b>{score}</b>
-      <span className="ss-ar-meter" aria-hidden="true">
-        <i data-tone={tone(score)} style={{ width: `${clamp(score)}%` }} />
-        <u title={`Stream average ${stream}`} style={{ left: `${clamp(stream)}%` }} />
-      </span>
-    </div>
-  );
-}
+      <div className="ar2-scroll">
+        <table className="ar2-table">
+          <thead>
+            <tr>
+              <th scope="col">Subject</th>
+              <th scope="col" className="ar2-r">Marks</th>
+              <th scope="col" className="ar2-r">Score %</th>
+              <th scope="col" className="ar2-c">Grade</th>
+              <th scope="col">Level</th>
+              <th scope="col" className="ar2-r">Stream avg</th>
+            </tr>
+          </thead>
+          <tbody>
+            {exam.scores.map((s) => (
+              <tr key={s.subject}>
+                <td>{s.subject}</td>
+                <td className="ar2-r">{s.absent ? "ABS" : s.raw === null ? "–" : `${s.raw} / ${s.max}`}</td>
+                <td className="ar2-r"><strong>{fmt(s.score)}</strong></td>
+                <td className="ar2-c"><span className={levelClass(s.level)}>{s.code ?? "–"}</span></td>
+                <td>{s.level ?? "–"}</td>
+                <td className="ar2-r">{fmt(s.stream)}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td colSpan={2}>Mean score</td>
+              <td className="ar2-r">{fmt(exam.mean)}</td>
+              <td className="ar2-c"><span className={levelClass(exam.level)}>{exam.code ?? "–"}</span></td>
+              <td colSpan={2}>{exam.level ?? "–"}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
 
-interface TrendPoint {
-  label: string;
-  me: number;
-  stream: number;
-}
-
-function Trend({ points }: { points: TrendPoint[] }) {
-  const W = 640;
-  const H = 170;
-  const L = 34;
-  const R = 14;
-  const T = 14;
-  const B = 28;
-  const all = points.flatMap((p) => [p.me, p.stream]);
-  let lo = Math.max(0, Math.floor((Math.min(...all) - 8) / 10) * 10);
-  let hi = Math.min(100, Math.ceil((Math.max(...all) + 8) / 10) * 10);
-  if (hi - lo < 20) {
-    lo = Math.max(0, hi - 20);
-    hi = lo + 20;
-  }
-  const x = (i: number) => L + (i * (W - L - R)) / Math.max(1, points.length - 1);
-  const y = (v: number) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
-  const line = (key: "me" | "stream") => points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(p[key]).toFixed(1)}`).join(" ");
-  const step = Math.ceil(points.length / 7);
-  const ticks = [lo, (lo + hi) / 2, hi];
-  return (
-    <figure className="ss-ar-trend">
-      <figcaption>
-        <span>Average by exam, oldest to newest</span>
-        <span className="ss-ar-legend">
-          <i className="is-me" /> You <i className="is-stream" /> Stream average
-        </span>
-      </figcaption>
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Your average across ${points.length} exams, from ${points[0].me.toFixed(1)}% to ${points[points.length - 1].me.toFixed(1)}%`}>
-        {ticks.map((t) => (
-          <g key={t}>
-            <line x1={L} x2={W - R} y1={y(t)} y2={y(t)} className="ss-ar-grid" />
-            <text x={L - 6} y={y(t) + 4} textAnchor="end">
-              {t}
-            </text>
-          </g>
-        ))}
-        <path d={line("stream")} className="ss-ar-line-stream" />
-        <path d={line("me")} className="ss-ar-line-me" />
-        {points.map((p, i) => (
-          <g key={i}>
-            <circle cx={x(i)} cy={y(p.me)} r={4} className="ss-ar-dot">
-              <title>{`${p.label}: ${p.me.toFixed(1)}% (stream ${p.stream.toFixed(1)}%)`}</title>
-            </circle>
-            {i % step === 0 || i === points.length - 1 ? (
-              <text x={x(i)} y={H - 8} textAnchor="middle">
-                {p.label}
-              </text>
-            ) : null}
-          </g>
-        ))}
-      </svg>
-    </figure>
+      <p className="ar2-pos">
+        Total points <b>{exam.points}</b>
+        <span>·</span> Stream position <b>{ordinal(exam.streamPosition)}</b> of {exam.streamSize}
+        <span>·</span> Grade position <b>{ordinal(exam.gradePosition)}</b> of {exam.gradeSize}
+      </p>
+    </article>
   );
 }
 
@@ -148,380 +110,147 @@ function Trend({ points }: { points: TrendPoint[] }) {
 /* Page                                                                */
 /* ------------------------------------------------------------------ */
 
-export default function AcademicResults({ loadExams = sampleLoad, learner, unread, logoSrc, onDownload }: AcademicResultsProps) {
-  const [exams, setExams] = useState<ExamRecord[]>([]);
+export default function AcademicResults({ loadResults = () => fetchLearnerResults(), learner, unread, logoSrc, schoolName = "Senior School" }: AcademicResultsProps) {
+  const [data, setData] = useState<LearnerResults | null>(null);
   const [status, setStatus] = useState<"loading" | "error" | "ready">("loading");
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ message: string; status?: number }>({ message: "" });
   const [attempt, setAttempt] = useState(0);
-  const [params, setParams] = useSearchParams();
-  /** null = default (newest shown exam open). Otherwise the exact set of open exam ids. */
-  const [openIds, setOpenIds] = useState<Set<string> | null>(null);
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [busy, setBusy] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
 
   useEffect(() => {
     let cancelled = false;
     setStatus("loading");
-    loadExams()
-      .then((rows) => {
+    loadResults()
+      .then((d) => {
         if (cancelled) return;
-        setExams(rows);
+        setData(d);
         setStatus("ready");
       })
-      .catch((err: unknown) => {
+      .catch((e: unknown) => {
         if (cancelled) return;
-        setError(err instanceof Error && err.message ? err.message : "Could not load your results.");
+        const err = e as { message?: string; status?: number };
+        setError({ message: err?.message || "Could not load your results.", status: err?.status });
         setStatus("error");
       });
     return () => {
       cancelled = true;
     };
-    // loadExams is read once per attempt on purpose, so an inline function does not refetch every render.
+    // read once per attempt so an inline loadResults does not refetch on every render
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attempt]);
 
-  const filters: Filters = {
-    year: params.get("year") ?? ALL,
-    term: params.get("term") ?? ALL,
-    type: params.get("type") ?? ALL,
+  const groups = useMemo(() => groupByTerm(data?.exams ?? []), [data]);
+  const latest = data?.exams[0] ?? null;
+  const before = data?.exams[1] ?? null;
+  const change = latest && before && latest.mean !== null && before.mean !== null ? Math.round((latest.mean - before.mean) * 10) / 10 : null;
+
+  const isOpen = (key: string, i: number) => open[key] ?? i === 0;
+
+  const download = async (which: "all" | string) => {
+    if (!data) return;
+    const list = which === "all" ? groups : groups.filter((g) => g.key === which);
+    setBusy(true);
+    setDownloadError("");
+    try {
+      await saveTranscriptPdf({
+        learner: data.learner,
+        groups: list,
+        schoolName,
+        title: which === "all" ? "Academic transcript" : `Term results · ${list[0]?.year} ${list[0]?.term}`,
+        filename: which === "all" ? `transcript-${slug(data.learner.admNo)}.pdf` : `results-${slug(which)}-${slug(data.learner.admNo)}.pdf`,
+      });
+    } catch {
+      setDownloadError("The PDF could not be created. Check that jspdf and jspdf-autotable are installed, then try again.");
+    } finally {
+      setBusy(false);
+    }
   };
-  const setFilter = (key: keyof Filters, value: string) => {
-    const next = new URLSearchParams(params);
-    if (value === ALL) next.delete(key);
-    else next.set(key, value);
-    setParams(next, { replace: true });
-    setOpenIds(null);
-  };
-  const resetFilters = () => {
-    setParams(new URLSearchParams(), { replace: true });
-    setOpenIds(null);
-  };
-
-  /* Newest first. "Since previous exam" is always worked out on the full list, so filters do not change it. */
-  const progress = useMemo(() => buildProgress(exams), [exams]);
-  const rows = useMemo(
-    () => progress.stats.map((s, i) => ({ ...s, prev: i > 0 ? progress.stats[i - 1] : null })).reverse(),
-    [progress],
-  );
-
-  const years = useMemo(() => Array.from(new Set(exams.map(yearOf))).sort().reverse(), [exams]);
-  const terms = useMemo(() => Array.from(new Set(exams.map(termOf))).sort(), [exams]);
-  const types = useMemo(() => Array.from(new Set(exams.map(typeOf))).sort(), [exams]);
-
-  const shown = rows.filter(
-    (r) =>
-      (filters.year === ALL || yearOf(r.exam) === filters.year) &&
-      (filters.term === ALL || termOf(r.exam) === filters.term) &&
-      (filters.type === ALL || typeOf(r.exam) === filters.type),
-  );
-  const filtered = filters.year !== ALL || filters.term !== ALL || filters.type !== ALL;
-
-  const summary = useMemo(() => {
-    if (!shown.length) return null;
-    const bySubject = new Map<string, number[]>();
-    shown.forEach((r) => r.exam.scores.forEach((s) => bySubject.set(s.subject, [...(bySubject.get(s.subject) ?? []), s.score])));
-    const means = Array.from(bySubject.entries())
-      .map(([subject, xs]) => ({ subject, mean: avg(xs) }))
-      .sort((a, b) => b.mean - a.mean);
-    const latest = shown[0];
-    return {
-      average: avg(shown.map((r) => r.me)),
-      best: means[0],
-      weakest: means.length > 1 ? means[means.length - 1] : null,
-      latest,
-      latestChange: latest.prev ? latest.me - latest.prev.me : null,
-    };
-  }, [shown]);
-
-  const trend: TrendPoint[] = useMemo(
-    () => [...shown].reverse().map((r) => ({ label: r.exam.short, me: r.me, stream: r.stream })),
-    [shown],
-  );
-
-  const isOpen = (id: string, index: number) => (openIds ? openIds.has(id) : index === 0);
-  const toggle = (id: string, index: number) => {
-    const next = new Set(openIds ?? (shown[0] ? [shown[0].exam.id] : []));
-    if (isOpen(id, index)) next.delete(id);
-    else next.add(id);
-    setOpenIds(next);
-  };
-  const allOpen = shown.length > 0 && shown.every((r, i) => isOpen(r.exam.id, i));
 
   return (
     <LearnerShell page="academic-transcript" learner={learner} unread={unread} logoSrc={logoSrc}>
-      <section className="ss-card ss-panel" aria-labelledby="ar-title">
-        <header>
-          <h3 id="ar-title">Exam results</h3>
-          {status === "ready" ? (
-            <span className="ss-count">
-              {shown.length} of {rows.length} exams, newest first
-            </span>
-          ) : null}
+      <div className="ar2">
+        <header className="ar2-top">
+          <div>
+            <h2>Academic results</h2>
+            {data ? (
+              <p>
+                {data.learner.name} · Adm. {data.learner.admNo}
+                {data.learner.className ? ` · ${data.learner.className}` : ""}
+              </p>
+            ) : null}
+          </div>
+          <button type="button" className="ss-btn ss-btn-primary" onClick={() => download("all")} disabled={status !== "ready" || !groups.length || busy}>
+            {busy ? "Preparing…" : "Download transcript (PDF)"}
+          </button>
         </header>
 
-        <div className="ss-pbody">
-          <div className="ss-toolbar ss-ar-filters" style={{ margin: 0 }} role="group" aria-label="Filter exams">
-            <label className="ss-lab">
-              Year
-              <select className="ss-input ss-input-auto" value={filters.year} onChange={(e) => setFilter("year", e.target.value)} disabled={status !== "ready"}>
-                <option value={ALL}>All years</option>
-                {years.map((y) => (
-                  <option key={y} value={y}>
-                    {y}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="ss-lab">
-              Term
-              <select className="ss-input ss-input-auto" value={filters.term} onChange={(e) => setFilter("term", e.target.value)} disabled={status !== "ready"}>
-                <option value={ALL}>All terms</option>
-                {terms.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="ss-lab">
-              Exam type
-              <select className="ss-input ss-input-auto" value={filters.type} onChange={(e) => setFilter("type", e.target.value)} disabled={status !== "ready"}>
-                <option value={ALL}>All exam types</option>
-                {types.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {filtered ? (
-              <button type="button" className="ss-link-btn ss-ar-reset" onClick={resetFilters}>
-                Clear filters
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="ss-btn ss-ar-download"
-              disabled={status !== "ready" || !rows.length}
-              onClick={() => onDownload?.("report-card", "all")}
-            >
-              Download transcript (PDF)
-            </button>
+        {downloadError ? <p className="ar2-alert" role="alert">{downloadError}</p> : null}
+
+        <p role="status" className="ss-sr">{status === "loading" ? "Loading your results" : ""}</p>
+
+        {status === "loading" ? (
+          <div className="ar2-skel" aria-hidden="true"><i /><i /><i /></div>
+        ) : null}
+
+        {status === "error" ? (
+          <div className="ar2-alert" role="alert">
+            <strong>{error.message}</strong>
+            {error.status === 401 ? (
+              <a className="ss-btn ss-btn-sm" href="/auth/Login">Sign in</a>
+            ) : (
+              <button type="button" className="ss-btn ss-btn-sm" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+            )}
           </div>
+        ) : null}
 
-          <p role="status" className="ss-sr">
-            {status === "loading" ? "Loading your results" : status === "ready" ? `${shown.length} exams shown` : ""}
-          </p>
+        {status === "ready" && !groups.length ? (
+          <p className="ar2-empty">Your exam results will appear here once your teachers have published them.</p>
+        ) : null}
 
-          {status === "loading" ? (
-            <div className="ss-ar-skeleton" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </div>
-          ) : null}
+        {status === "ready" && latest ? (
+          <section className="ar2-latest" aria-label="Latest exam">
+            <div><span>Latest exam</span><b>{latest.name}</b><small>{latest.year} · {latest.term}</small></div>
+            <div><span>Mean score</span><b>{fmt(latest.mean)}%</b><small>{latest.level ?? "–"}{change !== null ? ` · ${change > 0 ? "+" : ""}${change} pts since ${before?.name}` : ""}</small></div>
+            <div><span>Grade</span><b>{latest.code ?? "–"}</b><small>{latest.points} points</small></div>
+            <div><span>Stream position</span><b>{ordinal(latest.streamPosition)}</b><small>of {latest.streamSize}</small></div>
+            <div><span>Grade position</span><b>{ordinal(latest.gradePosition)}</b><small>of {latest.gradeSize}</small></div>
+          </section>
+        ) : null}
 
-          {status === "error" ? (
-            <div className="ss-ar-error" role="alert">
-              <strong>{error}</strong>
-              <button type="button" className="ss-btn ss-btn-sm" onClick={() => setAttempt((n) => n + 1)}>
-                Try again
-              </button>
-            </div>
-          ) : null}
-
-          {status === "ready" && summary ? (
-            <>
-              <div className="ss-ar-kpis">
-                <div>
-                  <span>Latest exam</span>
-                  <b>
-                    {summary.latest.me.toFixed(1)}%
-                    <em className="ss-ar-band" data-tone={tone(summary.latest.me)}>
-                      {bandFor(summary.latest.me)}
-                    </em>
-                  </b>
-                  <small>
-                    {summary.latestChange !== null ? (
-                      <>
-                        <Delta value={summary.latestChange} unit=" pts" /> since {summary.latest.prev?.exam.short}
-                      </>
-                    ) : (
-                      summary.latest.exam.short
-                    )}
-                  </small>
-                </div>
-                <div>
-                  <span>Average of these exams</span>
-                  <b>
-                    {summary.average.toFixed(1)}%
-                    <em className="ss-ar-band" data-tone={tone(summary.average)}>
-                      {bandFor(summary.average)}
-                    </em>
-                  </b>
-                  <small>{shown.length} exams shown</small>
-                </div>
-                <div>
-                  <span>Strongest subject</span>
-                  <b>{summary.best.subject}</b>
-                  <small>{summary.best.mean.toFixed(1)}% average</small>
-                </div>
-                {summary.weakest ? (
-                  <div>
-                    <span>Needs most attention</span>
-                    <b>{summary.weakest.subject}</b>
-                    <small>{summary.weakest.mean.toFixed(1)}% average</small>
+        {status === "ready"
+          ? groups.map((g, i) => {
+              const bodyId = `ar2-term-${slug(g.key)}`;
+              const expanded = isOpen(g.key, i);
+              return (
+                <section key={g.key} className="ar2-term">
+                  <div className="ar2-term-bar">
+                    <button type="button" aria-expanded={expanded} aria-controls={bodyId} onClick={() => setOpen((o) => ({ ...o, [g.key]: !expanded }))}>
+                      <span aria-hidden="true" className={expanded ? "ar2-chev is-open" : "ar2-chev"}>›</span>
+                      <strong>{g.year} · {g.term}</strong>
+                      <small>{g.exams.length} {g.exams.length === 1 ? "exam" : "exams"}{g.mean !== null ? ` · term mean ${fmt(g.mean)}%` : ""}</small>
+                    </button>
+                    <button type="button" className="ss-link-btn" onClick={() => download(g.key)} disabled={busy}>
+                      Download term (PDF)
+                    </button>
                   </div>
-                ) : null}
-              </div>
+                  {expanded ? (
+                    <div id={bodyId} className="ar2-term-body">
+                      {g.exams.map((e) => (
+                        <ExamTable key={e.id} exam={e} current={latest?.id === e.id} />
+                      ))}
+                    </div>
+                  ) : null}
+                </section>
+              );
+            })
+          : null}
 
-              {trend.length > 1 ? <Trend points={trend} /> : null}
-            </>
-          ) : null}
-
-          {status === "ready" && !rows.length ? <p className="ss-empty">Your exam results will appear here once they are published.</p> : null}
-
-          {status === "ready" && rows.length > 0 && !shown.length ? (
-            <div className="ss-empty">
-              No exams match these filters.{" "}
-              <button type="button" className="ss-link-btn" onClick={resetFilters}>
-                Clear filters
-              </button>
-            </div>
-          ) : null}
-
-          {status === "ready" && shown.length > 0 ? (
-            <>
-              <div className="ss-ar-listbar">
-                <button type="button" className="ss-link-btn" onClick={() => setOpenIds(allOpen ? new Set() : new Set(shown.map((r) => r.exam.id)))}>
-                  {allOpen ? "Collapse all" : "Expand all"}
-                </button>
-              </div>
-
-              <div className="ss-ar-list">
-                {shown.map((r, index) => {
-                  const scores = r.exam.scores;
-                  const total = sum(scores.map((s) => s.score));
-                  const ch = r.prev ? change(r.me - r.prev.me, " pts") : null;
-                  const open = isOpen(r.exam.id, index);
-                  const bodyId = `ar-body-${r.exam.id}`;
-                  return (
-                    <article key={r.exam.id} className={`ss-ar-exam${open ? " is-open" : ""}`}>
-                      <button type="button" className="ss-ar-head" aria-expanded={open} aria-controls={bodyId} onClick={() => toggle(r.exam.id, index)}>
-                        <span className="ss-ar-chev" aria-hidden="true">
-                          ›
-                        </span>
-                        <span className="ss-ar-title">
-                          <strong>{r.exam.name}</strong>
-                          <small>
-                            {fmtDate(r.exam.date)} · {termOf(r.exam)} · {typeOf(r.exam)}
-                          </small>
-                        </span>
-                        <span className="ss-ar-chips">
-                          <span className="ss-ar-chip is-strong" data-tone={tone(r.me)}>
-                            {r.me.toFixed(1)}% · {bandFor(r.me)}
-                          </span>
-                          <span className="ss-ar-chip">
-                            {ordinal(r.exam.streamPosition)}/{r.exam.streamSize} stream
-                          </span>
-                          <span className="ss-ar-chip">
-                            {ordinal(r.exam.gradePosition)}/{r.exam.gradeSize} grade
-                          </span>
-                          {ch && r.prev ? (
-                            <span className="ss-ar-chip" title={`Since ${r.prev.exam.short}`}>
-                              <Delta value={r.me - r.prev.me} unit=" pts" />
-                            </span>
-                          ) : null}
-                        </span>
-                      </button>
-
-                      {open ? (
-                        <div id={bodyId} className="ss-ar-body">
-                          <div className="ss-xscroll">
-                            <table className="ss-statement ss-ar-table">
-                              <thead>
-                                <tr>
-                                  <th scope="col">Subject</th>
-                                  <th scope="col">Score</th>
-                                  <th scope="col" className="ss-c">
-                                    Band
-                                  </th>
-                                  <th scope="col" className="ss-c">
-                                    vs stream
-                                  </th>
-                                  <th scope="col" className="ss-c">
-                                    Stream avg
-                                  </th>
-                                  <th scope="col" className="ss-c">
-                                    Grade avg
-                                  </th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {scores.map((s) => (
-                                  <tr key={s.subject} className="ss-st-row">
-                                    <td>
-                                      <strong>{s.subject}</strong>
-                                      <small className="ss-ar-code">{s.code ?? s.subject.slice(0, 4).toUpperCase()}</small>
-                                    </td>
-                                    <td className="ss-ar-scorecell">
-                                      <Meter score={s.score} stream={s.stream} />
-                                    </td>
-                                    <td className="ss-c">
-                                      <span className="ss-ar-band" data-tone={tone(s.score)}>
-                                        {bandFor(s.score)}
-                                      </span>
-                                    </td>
-                                    <td className="ss-c">
-                                      <Delta value={s.score - s.stream} />
-                                    </td>
-                                    <td className="ss-c">{s.stream}</td>
-                                    <td className="ss-c">{s.grade}</td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                              <tfoot>
-                                <tr className="ss-st-total">
-                                  <td className="ss-st-label">Total and average</td>
-                                  <td>
-                                    {total} / {scores.length * 100}
-                                  </td>
-                                  <td className="ss-c">
-                                    <span className="ss-ar-band" data-tone={tone(r.me)}>
-                                      {bandFor(r.me)}
-                                    </span>
-                                  </td>
-                                  <td className="ss-c">
-                                    <Delta value={r.me - r.stream} />
-                                  </td>
-                                  <td className="ss-c">{r.stream.toFixed(1)}</td>
-                                  <td className="ss-c">{r.grade.toFixed(1)}</td>
-                                </tr>
-                              </tfoot>
-                            </table>
-                          </div>
-                          <div className="ss-ar-foot">
-                            <span className="ss-ar-key">
-                              <u /> Tick on the bar marks the stream average
-                            </span>
-                            {r.exam.reportUrl ? (
-                              <a className="ss-link-btn" href={r.exam.reportUrl} download>
-                                Download report card
-                              </a>
-                            ) : (
-                              <button type="button" className="ss-link-btn" onClick={() => onDownload?.("report-card", r.exam.id)}>
-                                Download report card
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      ) : null}
-                    </article>
-                  );
-                })}
-              </div>
-            </>
-          ) : null}
-        </div>
-      </section>
+        {status === "ready" && groups.length ? (
+          <p className="ar2-key">EE Exceeding expectation · ME Meeting expectation · AE Approaching expectation · BE Below expectation. Scores are percentages. Only published results are shown.</p>
+        ) : null}
+      </div>
     </LearnerShell>
   );
 }

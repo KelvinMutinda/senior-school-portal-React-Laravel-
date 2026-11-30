@@ -6245,3 +6245,97 @@ em.up { color: var(--green); } em.down { color: var(--red); }
     font-size: 20px;
   }
 }
+/* src/Student/academicResults.css */
+.ar2 {
+  --ar-ink: var(--ss-text, #1a2433);
+  --ar-muted: var(--ss-muted, #627084);
+  --ar-line: var(--ss-border, #e3e8f0);
+  --ar-card: var(--ss-card, #fff);
+  --ar-head: #0c1f3d;
+  --ar-band: #e6edf6;
+  --ar-band-ink: #0c1f3d;
+  --ar-zebra: #f6f8fb;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: var(--ar-ink);
+}
+[data-theme="dark"] .ar2 {
+  --ar-card: var(--ss-card, #14213a);
+  --ar-line: rgba(255, 255, 255, 0.12);
+  --ar-head: #0a1830;
+  --ar-band: #1c2d4d;
+  --ar-band-ink: #e8edf5;
+  --ar-zebra: rgba(255, 255, 255, 0.04);
+}
+
+/* Top */
+.ar2-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.ar2-top h2 { margin: 0; font-size: 22px; font-weight: 600; }
+.ar2-top p { margin: 4px 0 0; font-size: 13.5px; color: var(--ar-muted); }
+
+/* Latest exam strip */
+.ar2-latest { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.ar2-latest > div { background: var(--ar-card); border: 1px solid var(--ar-line); border-radius: 10px; padding: 12px 14px; }
+.ar2-latest span { display: block; font-size: 12px; color: var(--ar-muted); }
+.ar2-latest b { display: block; margin-top: 2px; font-size: 20px; font-weight: 650; line-height: 1.2; }
+.ar2-latest small { display: block; margin-top: 2px; font-size: 12px; color: var(--ar-muted); }
+
+/* Term section */
+.ar2-term { background: var(--ar-card); border: 1px solid var(--ar-line); border-radius: 10px; overflow: hidden; }
+.ar2-term-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--ar-band); color: var(--ar-band-ink); padding: 0 14px 0 4px; }
+.ar2-term-bar > button:first-child { all: unset; box-sizing: border-box; flex: 1; display: flex; align-items: center; gap: 10px; padding: 13px 10px; cursor: pointer; }
+.ar2-term-bar > button:first-child:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.ar2-term-bar strong { font-size: 15px; }
+.ar2-term-bar small { font-size: 12.5px; opacity: 0.8; }
+.ar2-chev { display: inline-block; transition: transform 0.15s; font-size: 18px; line-height: 1; }
+.ar2-chev.is-open { transform: rotate(90deg); }
+.ar2-term-body { padding: 6px 16px 16px; display: flex; flex-direction: column; gap: 22px; }
+
+/* Exam */
+.ar2-exam header { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; padding: 14px 0 8px; }
+.ar2-exam h4 { margin: 0; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ar2-exam header p { margin: 3px 0 0; font-size: 12.5px; color: var(--ar-muted); }
+.ar2-badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: #b98e2f; color: #fff; }
+.ar2-mean { display: flex; align-items: center; gap: 8px; }
+.ar2-mean b { font-size: 20px; }
+
+.ar2-scroll { overflow-x: auto; border: 1px solid var(--ar-line); border-radius: 8px; }
+.ar2-table { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 520px; }
+.ar2-table thead th { background: var(--ar-head); color: #fff; text-align: left; font-weight: 600; font-size: 13px; padding: 10px 12px; white-space: nowrap; }
+.ar2-table td { padding: 10px 12px; border-top: 1px solid var(--ar-line); }
+.ar2-table tbody tr:nth-child(even) { background: var(--ar-zebra); }
+.ar2-table tfoot td { font-weight: 650; background: var(--ar-band); color: var(--ar-band-ink); border-top: 2px solid var(--ar-line); }
+.ar2-r { text-align: right; font-variant-numeric: tabular-nums; }
+.ar2-c { text-align: center; }
+.ar2-table thead th.ar2-r { text-align: right; }
+.ar2-table thead th.ar2-c { text-align: center; }
+
+.ar2-pos { margin: 10px 0 0; font-size: 13px; color: var(--ar-muted); }
+.ar2-pos b { color: var(--ar-ink); }
+.ar2-pos span { margin: 0 8px; }
+
+/* Level chips */
+.ar2-lv { display: inline-block; min-width: 38px; text-align: center; font-weight: 650; font-size: 12.5px; padding: 2px 8px; border-radius: 6px; background: var(--ar-zebra); color: var(--ar-muted); }
+.ar2-lv-exceeding { background: #dcf5ea; color: #136c49; }
+.ar2-lv-meeting { background: #dfe9fc; color: #1f4fae; }
+.ar2-lv-approaching { background: #fdf0cf; color: #8a6200; }
+.ar2-lv-below { background: #fbe0df; color: #a3322f; }
+[data-theme="dark"] .ar2-lv-exceeding { background: rgba(31, 157, 107, 0.2); color: #6ee7b7; }
+[data-theme="dark"] .ar2-lv-meeting { background: rgba(47, 111, 223, 0.22); color: #9db9ff; }
+[data-theme="dark"] .ar2-lv-approaching { background: rgba(224, 165, 38, 0.2); color: #fcd34d; }
+[data-theme="dark"] .ar2-lv-below { background: rgba(217, 83, 79, 0.2); color: #fca5a5; }
+
+/* States */
+.ar2-empty { margin: 24px 0; text-align: center; color: var(--ar-muted); }
+.ar2-alert { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 8px; background: #fbe0df; color: #7f1d1d; margin: 0; }
+.ar2-skel { display: flex; flex-direction: column; gap: 10px; }
+.ar2-skel i { height: 54px; border-radius: 10px; background: var(--ar-line); animation: ar2-pulse 1.2s ease-in-out infinite; }
+@keyframes ar2-pulse { 50% { opacity: 0.5; } }
+.ar2-key { font-size: 12.5px; color: var(--ar-muted); margin: 0; }
+
+@media (max-width: 600px) {
+  .ar2-term-body { padding: 4px 10px 12px; }
+  .ar2-exam header { flex-direction: column; align-items: flex-start; }
+}
+@media print { .ar2-top button, .ar2-term-bar .ss-link-btn { display: none; } }

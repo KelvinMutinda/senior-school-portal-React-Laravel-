@@ -14,7 +14,7 @@ export const ROUTE = {
   timetable: '/Academics/Timetable',
   materials: '/Teacher/materials',
   upload: '/Upload/LearningMaterial',
-  generate: '/AI/Chat',
+  generate: '/Generate/LearningMaterial',
   tutor: '/AI/Chat',
   announcements: '/Announcements',
   comments: '/Academics/Comments',
@@ -51,7 +51,6 @@ const NAV: { heading: string; items: NavItem[] }[] = [
       { key: 'marks', label: 'Upload marks', icon: 'pen' },
       { key: 'results', label: 'View marks', icon: 'bars' },
       { key: 'progress', label: 'Progress records', icon: 'trend' },
-      { key: 'comments', label: 'Comments', icon: 'chat' },
     ],
   },
   {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent, FormEvent, KeyboardEvent, ReactNode } from "react";
-import TeacherSidebar from "../Teachers/TeacherSidebar";
+import RoleLayout from "./RoleLayout";
 import { apiUrl, authHeaders, getUser } from "../api/authApi";
 
 export type AssessmentStatus = "not_started" | "draft" | "submitted" | "returned" | "published";
@@ -64,7 +64,6 @@ export interface UploadResultsProps {
   /** Who reviews submitted marks. Defaults to the Deputy (or the HOI when a Deputy is signed in). */
   reviewer?: "deputy" | "hoi";
   termLabel?: string;
-  theme?: "light" | "dark";
   onRequestCorrection?: (payload: Omit<SheetPayload, "marks">) => void;
 }
 
@@ -325,9 +324,8 @@ type Method = "grid" | "upload";
 type Filter = "all" | "missing" | "errors";
 type TemplateKind = "xlsx" | "xls" | "csv";
 
-export default function UploadResults({ reviewer, termLabel = "Term 3, 2026", theme = "light", onRequestCorrection }: UploadResultsProps) {
+export default function UploadResults({ reviewer, termLabel = "Term 3, 2026", onRequestCorrection }: UploadResultsProps) {
   const user = getUser();
-  const userName = user?.name ?? "Teacher";
   const isAdmin = user?.role === "HOI" || user?.role === "DEPUTY";
   const reviewerKind: "deputy" | "hoi" = reviewer ?? (user?.role === "DEPUTY" ? "hoi" : "deputy");
 
@@ -522,7 +520,6 @@ export default function UploadResults({ reviewer, termLabel = "Term 3, 2026", th
   }, [rows, filter, query]);
 
   const reviewerLabel = reviewerKind === "deputy" ? "the Deputy" : "the Head of Institution";
-  const payload = (): SheetPayload => ({ yearId, classId, subjectId, examTypeId, marks });
   const requestBody = () => ({ year_id: yearId, stream_id: classId, subject_id: subjectId, exam_type_id: examTypeId, marks });
 
   /* ----- selection handlers (each level resets everything below it) ----- */
@@ -737,23 +734,7 @@ export default function UploadResults({ reviewer, termLabel = "Term 3, 2026", th
   /* ------------------------------------------------------------------ */
 
   return (
-    // tt-shell gives the shared TeacherSidebar its colours and the 260px + content layout.
-    // ss-shell keeps the existing page styles (cards, tables, tabs) working.
-    <div className="tt-shell ss-shell" data-theme={theme} style={{ display: "grid", background: "var(--ss-canvas)" }}>
-      <TeacherSidebar />
-
-      <div className="ss-main">
-        <header className="ss-header">
-          <div className="ss-h-title">
-            <p className="ss-h-name">Marks Entry</p>
-            <span>Assessment</span>
-          </div>
-          <div className="ss-h-actions" style={{ marginLeft: "auto" }}>
-            <span className="ss-muted">{userName}</span>
-          </div>
-        </header>
-
-        <main className="ss-content">
+    <RoleLayout title="Marks Entry" subtitle="Assessment" activeKey="marks-review">
           <div>
             <h2 style={{ margin: 0, fontSize: 22, fontWeight: 600 }}>Upload results</h2>
             <p className="ss-note" style={{ marginTop: 6, maxWidth: "68ch" }}>
@@ -1290,8 +1271,6 @@ export default function UploadResults({ reviewer, termLabel = "Term 3, 2026", th
               </div>
             </section>
           ) : null}
-        </main>
-      </div>
-    </div>
+    </RoleLayout>
   );
 }

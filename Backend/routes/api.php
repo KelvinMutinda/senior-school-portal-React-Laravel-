@@ -17,6 +17,11 @@ use App\Http\Controllers\Teacher\AttendanceController;
 use App\Http\Controllers\TeacherClassesController;
 use App\Http\Controllers\AnnouncementController;
 use App\Http\Controllers\HoiDashboardController;
+use App\Http\Controllers\SubjectManagementController;
+use App\Http\Controllers\LearnerResultsController;
+
+
+
 
 
 Route::post('/login', [LoginController::class, 'login']);
@@ -24,13 +29,16 @@ Route::post('/login', [LoginController::class, 'login']);
 
 Route::middleware('auth:sanctum')->group(function () {
     Route::get('/user', fn (Request $request) => $request->user());
+    Route::get('/learner/results', [LearnerResultsController::class, 'index']);
     Route::get('/teacher/attendance/classes', [AttendanceController::class, 'classes']);
     Route::get('/teacher/attendance/register', [AttendanceController::class, 'register']);
     Route::post('/teacher/attendance/register', [AttendanceController::class, 'save']);
     Route::get('/teacher/classes', [TeacherClassesController::class, 'index']);
     Route::get('/academic/overview', [\App\Http\Controllers\AcademicOverviewController::class, 'show']);
-  
-
+    Route::get('/manage/subjects', [SubjectManagementController::class, 'index']);
+    Route::post('/manage/subjects', [SubjectManagementController::class, 'store']);
+    Route::put('/manage/subjects/{id}', [SubjectManagementController::class, 'update'])->whereNumber('id');
+    Route::post('/manage/subjects/{id}/status', [SubjectManagementController::class, 'setStatus'])->whereNumber('id');
     Route::get('/announcements', [AnnouncementController::class, 'index']);
     Route::post('/announcements', [AnnouncementController::class, 'store']);
     Route::post('/announcements/read-all', [AnnouncementController::class, 'markAllRead']);   // keep above {id}

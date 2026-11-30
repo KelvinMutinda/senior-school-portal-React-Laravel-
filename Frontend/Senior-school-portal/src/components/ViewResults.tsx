@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-// Shared teacher sidebar
-import TeacherSidebar from "../Teachers/TeacherSidebar";
+// Sidebar and header chosen by role
+import RoleLayout from "./RoleLayout";
 import { apiUrl, authHeaders } from "../api/authApi";
 import { ChartsDashboard } from "../ResultsCharts";
 import { saveAnalysisPdf, saveClassPdf, saveReportCards } from "../resultsPdf";
@@ -207,8 +207,6 @@ interface ClassData {
 export interface ViewResultsProps {
   schoolName?: string;
   termLabel?: string;
-  userName?: string;
-  theme?: "light" | "dark";
 }
 
 /* ------------------------------------------------------------------ */
@@ -699,7 +697,7 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "cards", label: "Report cards" },
 ];
 
-export default function ViewResults({ schoolName = "Senior School", termLabel = "Term 3, 2026", userName = "Teacher", theme = "light" }: ViewResultsProps) {
+export default function ViewResults({ schoolName = "Senior School", termLabel = "Term 3, 2026" }: ViewResultsProps) {
   const [options, setOptions] = useState<Options | null>(null);
   const [optionsError, setOptionsError] = useState<string | null>(null);
 
@@ -986,23 +984,7 @@ export default function ViewResults({ schoolName = "Senior School", termLabel = 
   const cmp = analysis?.comparison ?? null;
 
   return (
-    // tt-shell gives the shared TeacherSidebar its colours and the 260px + content layout.
-    // ss-shell keeps the existing page styles (cards, tables, tabs) working.
-    <div className="tt-shell ss-shell" data-theme={theme} style={{ display: "grid", background: "var(--ss-canvas)" }}>
-      <TeacherSidebar />
-
-      <div className="ss-main">
-        <header className="ss-header">
-          <div className="ss-h-title">
-            <p className="ss-h-name">View Results</p>
-            <span>Assessment</span>
-          </div>
-          <div className="ss-h-actions" style={{ marginLeft: "auto" }}>
-            <span className="ss-muted">{userName}</span>
-          </div>
-        </header>
-
-        <main className="ss-content">
+    <RoleLayout title="View Results" subtitle="Assessment">
           <div>
             <h2 style={{ margin: 0, fontSize: 22, fontWeight: 600 }}>Results</h2>
             <p className="ss-note" style={{ marginTop: 6, maxWidth: "68ch" }}>
@@ -1431,8 +1413,6 @@ export default function ViewResults({ schoolName = "Senior School", termLabel = 
               ) : null}
             </div>
           </section>
-        </main>
-      </div>
-    </div>
+    </RoleLayout>
   );
 }

@@ -126,13 +126,13 @@ function App() {
           <Route path="/Finance/Fee/Structure" element={<FeeStructure />} />
           <Route path="/Finance/Fee/statement" element={<FeeStatements />} />
           <Route path="/CareerPathways" element={<PathwayRecommender />} />
-          <Route path="/Explore/Pathways" element={<Pathways />} />
-          <Route path="/AI/Chat" element={<AiTutorPage />} />
         </Route>
 
         {/* ---------- Shared by learners and staff ---------- */}
         <Route element={<ProtectedRoute roles={[...STUDENT, ...STAFF]} />}>
           <Route path="/Academic/LearningMaterials" element={<LearningMaterialsByRole />} />
+          <Route path="/Explore/Pathways" element={<Pathways />} />
+          <Route path="/AI/Chat" element={<AiTutorPage />} />
         </Route>
 
         {/* Anything else goes to the front door; the guards send people on from there. */}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import RoleLayout from "../components/RoleLayout";
 import { ApiError, apiUrl, authHeaders, clearSession, getUser } from "../api/authApi"; // <- adjust this path to where authApi.ts lives
 
 /* ------------------------------------------------------------------ */
@@ -36,17 +37,9 @@ export interface SaveRegisterRequest {
   records: Record<string, { status: AttendanceStatus; note?: string }>;
 }
 
-export interface TeacherUser {
-  name: string;
-  roleLabel: string;
-  avatarUrl?: string;
-}
-
 export interface AttendanceProps {
   /** Optional override (for testing). When omitted, the page loads the teacher's class register from the API. */
   data?: RegisterClass[];
-  user?: TeacherUser;
-  theme?: "light" | "dark";
   /** Optional. When given, it is called instead of the API to save the register. Throw to show an error message. */
   onSave?: (request: SaveRegisterRequest) => void | Promise<void>;
   /** Optional. If omitted, react-router's navigate() is used. */
@@ -102,23 +95,11 @@ async function postRegister(req: SaveRegisterRequest): Promise<{ savedAt: string
 }
 
 /* ------------------------------------------------------------------ */
-/* Routes (same object as the other teacher pages)                     */
+/* Constants                                                           */
 /* ------------------------------------------------------------------ */
 
 const ROUTE = {
-  dashboard: "/Teacher/Dashboard",
   classes: "/Academics/classes",
-  students: "/Students",
-  attendance: "/Academics/Attendance",
-  marks: "/Results/Upload/Results",
-  results: "/Results/View/Results",
-  progress: "/Academics/Progress",
-  timetable: "/Academics/Timetable",
-  materials: "/Teacher/materials",
-  upload: "/Upload/LearningMaterial",
-  generate: "/AI/Chat",
-  tutor: "/AI/Chat",
-  announcements: "/Announcements",
 } as const;
 
 const STATUSES: AttendanceStatus[] = ["P", "A", "L", "E"];
@@ -283,264 +264,10 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Sidebar                                                             */
-/* ------------------------------------------------------------------ */
-
-interface NavItem {
-  key: string;
-  label: string;
-  route: string;
-  icon: IconName;
-  badge?: number;
-}
-
-interface NavGroup {
-  group: string;
-  items: NavItem[];
-}
-
-function buildMenu(): NavGroup[] {
-  return [
-    {
-      group: "Overview",
-      items: [{ key: "dashboard", label: "Dashboard", route: ROUTE.dashboard, icon: "dashboard" }],
-    },
-    {
-      group: "Class management",
-      items: [
-        { key: "classes", label: "My classes", route: ROUTE.classes, icon: "classes" },
-        { key: "students", label: "Learners", route: ROUTE.students, icon: "students" },
-        { key: "attendance", label: "Attendance", route: ROUTE.attendance, icon: "attendance" },
-      ],
-    },
-    {
-      group: "Assessment",
-      items: [
-        { key: "marks-entry", label: "Upload marks", route: ROUTE.marks, icon: "marks" },
-        { key: "results", label: "View marks", route: ROUTE.results, icon: "results" },
-        { key: "progress", label: "Progress records", route: ROUTE.progress, icon: "progress" },
-      ],
-    },
-    {
-      group: "Teaching",
-      items: [
-        { key: "timetable", label: "Timetable", route: ROUTE.timetable, icon: "timetable" },
-        { key: "materials", label: "Learning materials", route: ROUTE.materials, icon: "materials" },
-        { key: "materials-upload", label: "Upload learning materials", route: ROUTE.upload, icon: "upload" },
-        { key: "ai-tools", label: "Generate learning material", route: ROUTE.generate, icon: "generate" },
-      ],
-    },
-    {
-      group: "AI",
-      items: [{ key: "ai-tutor", label: "AI Mwalimu", route: ROUTE.tutor, icon: "tutor" }],
-    },
-    {
-      group: "Communication",
-      items: [{ key: "announcements", label: "Announcements", route: ROUTE.announcements, icon: "announcements" }],
-    },
-  ];
-}
-
-function Sidebar({
-  menu,
-  user,
-  open,
-  activeKey,
-  onClose,
-  onGo,
-}: {
-  menu: NavGroup[];
-  user: TeacherUser;
-  open: boolean;
-  activeKey: string;
-  onClose: () => void;
-  onGo: (route: string, key: string) => void;
-}) {
-  return (
-    <aside id="teacher-sidebar" className={`ss-sidebar${open ? " is-open" : ""}`}>
-      <div className="ss-brand">
-        <span className="ss-logo" aria-hidden="true">
-          <strong>SP</strong>
-        </span>
-        <div className="ss-brand-text">
-          <strong>Senior School</strong>
-          <em>Teacher</em>
-          <small>PORTAL</small>
-        </div>
-        <button type="button" className="ss-close" aria-label="Close menu" onClick={onClose}>
-          <Icon name="close" />
-        </button>
-      </div>
-
-      <nav className="ss-nav" aria-label="Teacher navigation">
-        {menu.map((group) => (
-          <div className="ss-group" key={group.group}>
-            <p className="ss-group-label">{group.group}</p>
-            {group.items.map((item) => {
-              const active = item.key === activeKey;
-              return (
-                <a
-                  key={item.key}
-                  href={item.route}
-                  className={`ss-link${active ? " is-active" : ""}`}
-                  aria-current={active ? "page" : undefined}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onClose();
-                    onGo(item.route, item.key);
-                  }}
-                >
-                  <Icon name={item.icon} />
-                  <span>{item.label}</span>
-                  {item.badge ? (
-                    <em className="ss-badge" style={{ fontStyle: "normal" }}>
-                      {item.badge}
-                    </em>
-                  ) : null}
-                </a>
-              );
-            })}
-          </div>
-        ))}
-      </nav>
-
-      <div className="ss-side-foot">
-        {user.name} · {user.roleLabel}
-      </div>
-    </aside>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Header                                                              */
-/* ------------------------------------------------------------------ */
-
-function Header({
-  title,
-  dateLabel,
-  user,
-  action,
-  onOpenMenu,
-  onSearch,
-  onGo,
-  onLogout,
-}: {
-  title: string;
-  dateLabel: string;
-  user: TeacherUser;
-  action: { label: string; onClick: () => void; disabled?: boolean };
-  onOpenMenu: () => void;
-  onSearch: (q: string) => void;
-  onGo: (route: string, key: string) => void;
-  onLogout?: () => void;
-}) {
-  const [q, setQ] = useState("");
-  const [menu, setMenu] = useState(false);
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    onSearch(q.trim());
-  };
-
-  return (
-    <header className="ss-header">
-      <button type="button" className="ss-h-icon ss-h-burger" aria-label="Open menu" aria-controls="teacher-sidebar" onClick={onOpenMenu}>
-        <Icon name="menu" />
-      </button>
-      <div className="ss-h-title">
-        <h1>{title}</h1>
-        <span>{dateLabel}</span>
-      </div>
-
-      <form className="ss-h-search" role="search" onSubmit={submit}>
-        <Icon name="search" size={16} />
-        <input
-          type="search"
-          placeholder="Search learners in this register"
-          aria-label="Search learners"
-          value={q}
-          onChange={(e) => {
-            setQ(e.target.value);
-            onSearch(e.target.value.trim());
-          }}
-        />
-      </form>
-
-      <div className="ss-h-actions">
-        <button type="button" className="ss-h-icon" aria-label="Notifications" onClick={() => onGo("/notifications", "notifications")}>
-          <Icon name="bell" />
-        </button>
-        <button type="button" className="ss-h-primary" onClick={action.onClick} disabled={action.disabled} style={action.disabled ? { opacity: 0.55, cursor: "not-allowed" } : undefined}>
-          <Icon name="check" size={16} />
-          <span>{action.label}</span>
-        </button>
-
-        <div
-          className="ss-h-user"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") setMenu(false);
-          }}
-          onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setMenu(false);
-          }}
-        >
-          <button type="button" className="ss-h-userbtn" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
-            <span className="ss-h-avatar">{user.avatarUrl ? <img src={user.avatarUrl} alt="" /> : initials(user.name)}</span>
-            <span className="ss-h-who">
-              <strong>{user.name}</strong>
-              <small>{user.roleLabel}</small>
-            </span>
-            <Icon name="chevron" size={14} />
-          </button>
-          {menu ? (
-            <div className="ss-h-menu" role="menu" onMouseDown={(e) => e.preventDefault()}>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenu(false);
-                  onGo("/profile", "profile");
-                }}
-              >
-                <Icon name="students" size={16} />
-                My profile
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenu(false);
-                  onGo("/settings", "settings");
-                }}
-              >
-                <Icon name="settings" size={16} />
-                Settings
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="ss-h-danger"
-                onClick={() => {
-                  setMenu(false);
-                  onLogout?.();
-                }}
-              >
-                <Icon name="logout" size={16} />
-                Log out
-              </button>
-            </div>
-          ) : null}
-        </div>
-      </div>
-    </header>
-  );
-}
-
-/* ------------------------------------------------------------------ */
 /* Page                                                                */
 /* ------------------------------------------------------------------ */
 
-export default function Attendance({ data, user, theme = "light", onSave, onNavigate, onLogout }: AttendanceProps) {
+export default function Attendance({ data, onSave, onNavigate, onLogout }: AttendanceProps) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
 
@@ -553,7 +280,8 @@ export default function Attendance({ data, user, theme = "light", onSave, onNavi
   const handleAuth = (err: unknown) => {
     if (err instanceof ApiError && err.status === 401) {
       clearSession(); // token is missing, expired or revoked
-      onLogout?.();
+      if (onLogout) onLogout();
+      else navigate("/auth/Login", { replace: true });
     }
   };
 
@@ -585,7 +313,6 @@ export default function Attendance({ data, user, theme = "light", onSave, onNavi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, reloadKey]);
 
-  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [selectedId, setSelectedId] = useState(params.get("class") ?? "");
   const [date, setDate] = useState(todayISO());
   const [filter, setFilter] = useState<Filter>("all");
@@ -601,8 +328,8 @@ export default function Attendance({ data, user, theme = "light", onSave, onNavi
   const [regError, setRegError] = useState<string | null>(null);
   const [regReload, setRegReload] = useState(0);
 
-  const signedIn = getUser();
-  const me: TeacherUser = user ?? { name: signedIn?.name ?? "Teacher", roleLabel: "Subject teacher" };
+  const role = getUser()?.role;
+  const isLeader = role === "HOI" || role === "DEPUTY";
   const go = (route: string, key: string) => {
     if (onNavigate) onNavigate(route, key);
     else navigate(route);
@@ -778,9 +505,6 @@ export default function Attendance({ data, user, theme = "light", onSave, onNavi
     return r?.status === filter;
   });
 
-  const menu = useMemo(() => buildMenu(), []);
-  const headerDate = new Date().toLocaleDateString("en-KE", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-
   const filters: { key: Filter; label: string; n: number }[] = [
     { key: "all", label: "All", n: learners.length },
     { key: "unmarked", label: "Unmarked", n: unmarked },
@@ -791,26 +515,10 @@ export default function Attendance({ data, user, theme = "light", onSave, onNavi
   ];
 
   return (
-    <div className="ss-shell" data-theme={theme}>
-      <Sidebar menu={menu} user={me} open={sidebarOpen} activeKey="attendance" onClose={() => setSidebarOpen(false)} onGo={go} />
-      <div className={`ss-scrim${sidebarOpen ? " is-open" : ""}`} onClick={() => setSidebarOpen(false)} aria-hidden="true" />
-
-      <div className="ss-main">
-        <Header
-          title="Attendance"
-          dateLabel={headerDate}
-          user={me}
-          action={{ label: saving ? "Saving..." : isSaved ? "Saved" : "Save register", onClick: save, disabled: status !== "ready" || !complete || saving || isSaved || regLoading }}
-          onOpenMenu={() => setSidebarOpen(true)}
-          onSearch={setQ}
-          onGo={go}
-          onLogout={onLogout}
-        />
-
-        <main className="ss-content" id="main">
+    <RoleLayout title="Attendance" subtitle="Class management">
           <div className="ss-sec-head">
             <h2>Mark register</h2>
-            <p>Choose the class and date, mark every learner, then save. Only the class teacher can take a class register.</p>
+            <p>Choose the class and date, mark every learner, then save. {isLeader ? "" : "Only the class teacher can take a class register."}</p>
           </div>
 
           {status === "loading" ? (
@@ -832,7 +540,7 @@ export default function Attendance({ data, user, theme = "light", onSave, onNavi
             <div className="ss-card rg-empty">
               <Icon name="attendance" size={28} />
               <h3>No class to take attendance for</h3>
-              <p>You are not the class teacher of any class this year. Registers are taken by the class teacher.</p>
+              <p>{isLeader ? "No classes were returned for this year." : "You are not the class teacher of any class this year. Registers are taken by the class teacher."}</p>
               <button type="button" className="ss-btn" onClick={() => go(ROUTE.classes, "classes")}>
                 Go to My classes
               </button>
@@ -866,6 +574,10 @@ export default function Attendance({ data, user, theme = "light", onSave, onNavi
                       }
                     }}
                   />
+                </label>
+                <label className="ss-lab">
+                  Search
+                  <input className="ss-input" type="search" value={q} placeholder="Name or admission no" onChange={(e) => setQ(e.target.value)} />
                 </label>
                 <div className="rg-controls-info">
                   <strong>{cls.name}</strong>
@@ -1047,8 +759,6 @@ export default function Attendance({ data, user, theme = "light", onSave, onNavi
               </div>
             </>
           )}
-        </main>
-      </div>
-    </div>
+    </RoleLayout>
   );
 }

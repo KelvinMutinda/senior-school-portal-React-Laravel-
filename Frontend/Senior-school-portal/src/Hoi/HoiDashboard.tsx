@@ -119,7 +119,7 @@ export const MENU: MenuGroup[] = [
   { group: "Administration", items: [
     { key: "register-teacher", label: "Register Teacher", desc: "Onboard a new teacher or staff member", route: "/Register/Teacher", perm: "users.manage", icon: "userCog" },
     { key: "register-learner", label: "Register Learner", desc: "Admit and register a new learner", route: "/Register/Learner", perm: "users.manage", icon: "user" },
-    { key: "audit", label: "Audit Log and Settings", desc: "Read-only trail, terms, grading", route: "/Hoi/Audit", perm: "audit.view", icon: "audit" },
+    { key: "audit", label: "Audit Log and Settings", desc: "Read-only trail, terms, grading", route: "/Hoi/AuditLog", perm: "audit.view", icon: "audit" },
   ] },
   { group: "Account", items: [
     { key: "profile", label: "My Profile", desc: "Details and password", route: "", perm: "profile.view", icon: "user", soon: true },
@@ -134,7 +134,7 @@ export const ROLE_PERMS: Record<Role, string[]> = {
     "messages.use", "announcements.view", "users.manage", "audit.view", "profile.view", "auth.logout",
   ],
   DEPUTY: [
-    "dashboard.view", "approvals.review", "classes.view", "timetable.manage", "students.view",
+    "dashboard.view", "approvals.review", "classes.view", "timetable.manage", "students.view", "subjects.manage",
     "attendance.view", "marks.review", "ai.insights", "messages.use", "announcements.view", "profile.view", "auth.logout",
   ],
   TEACHER: [

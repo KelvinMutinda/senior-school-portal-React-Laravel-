@@ -1,51 +1,36 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import RoleLayout from "./RoleLayout";
+import { apiUrl, authHeaders, getUser } from "../api/authApi";
 
 
 export type SubjectStatus = "active" | "pending" | "draft" | "archived";
 export type SubjectKind = "core" | "elective";
 export type SubmitMode = "draft" | "submit";
 
-export interface SubjectRow {
-  id: string;
-  name: string;
-  code: string;
-  kind: SubjectKind;
-  department: string;
-  levels: string[];
-  teachers: number;
-  lessonsPerWeek: number;
-  status: SubjectStatus;
-}
-
-export interface TeacherOption {
-  id: string;
-  name: string;
-  department: string;
-}
-
-export interface GradeScaleOption {
+interface Option {
   id: string;
   name: string;
 }
 
-export interface SubjectPayload {
+interface SubjectRow {
+  id: string;
   name: string;
   code: string;
   shortName: string;
-  department: string;
   kind: SubjectKind;
-  pathway: string;
+  status: SubjectStatus;
+  departmentId: string;
+  department: string;
   description: string;
-  academicYear: string;
-  terms: string[];
   levels: string[];
-  /** Empty means every stream. */
+  terms: string[];
   streams: string[];
-  lessonsPerWeek: number;
+  lessonsPerWeek: number | null;
   doubleLessons: boolean;
   teacherIds: string[];
   leadTeacherId: string;
+  pathwayIds: string[];
   gradeScaleId: string;
   weights: { cat: number; project: number; exam: number };
   aiEnabled: boolean;
@@ -54,70 +39,39 @@ export interface SubjectPayload {
   approverNote: string;
 }
 
-export interface AddSubjectProps {
-  /** "hoi" activates the subject straight away. "deputy" sends it to the HOI for approval. */
-  submitterRole?: "hoi" | "deputy";
-  academicYear?: string;
-  existing?: SubjectRow[];
-  departments?: string[];
-  pathways?: string[];
-  teachers?: TeacherOption[];
-  gradeScales?: GradeScaleOption[];
-  levels?: string[];
-  streams?: string[];
-  terms?: string[];
-  onSave?: (payload: SubjectPayload, mode: SubmitMode) => Promise<void> | void;
-  onEdit?: (id: string) => void;
-  onArchive?: (id: string) => void;
-  /** Called for sidebar links with a key such as "dashboard" or "approvals". Without it the links are plain hash anchors. */
-  onNavigate?: (key: string) => void;
-  theme?: "light" | "dark";
-  /** Name shown at the bottom of the sidebar. */
-  userName?: string;
-  /** Count shown on the Approvals badge. Defaults to the number of subjects pending approval. */
-  pendingApprovals?: number;
+interface PageData {
+  academicYear: string;
+  subjects: SubjectRow[];
+  departments: Option[];
+  pathways: Option[];
+  teachers: (Option & { department: string })[];
+  gradeScales: Option[];
+  levels: string[];
+  streams: string[];
+  terms: string[];
 }
 
-
-
-const SAMPLE_EXISTING: SubjectRow[] = [
-  { id: "s1", name: "Mathematics", code: "MAT", kind: "core", department: "Mathematics", levels: ["Grade 10", "Grade 11", "Grade 12"], teachers: 4, lessonsPerWeek: 5, status: "active" },
-  { id: "s2", name: "English", code: "ENG", kind: "core", department: "Languages", levels: ["Grade 10", "Grade 11", "Grade 12"], teachers: 3, lessonsPerWeek: 5, status: "active" },
-  { id: "s3", name: "Kiswahili", code: "KIS", kind: "core", department: "Languages", levels: ["Grade 10", "Grade 11", "Grade 12"], teachers: 3, lessonsPerWeek: 4, status: "active" },
-  { id: "s4", name: "Biology", code: "BIO", kind: "elective", department: "Sciences", levels: ["Grade 10", "Grade 11", "Grade 12"], teachers: 2, lessonsPerWeek: 4, status: "active" },
-  { id: "s5", name: "Chemistry", code: "CHE", kind: "elective", department: "Sciences", levels: ["Grade 10", "Grade 11", "Grade 12"], teachers: 2, lessonsPerWeek: 4, status: "active" },
-  { id: "s6", name: "Physics", code: "PHY", kind: "elective", department: "Sciences", levels: ["Grade 10", "Grade 11"], teachers: 2, lessonsPerWeek: 4, status: "active" },
-  { id: "s7", name: "Computer Studies", code: "CMP", kind: "elective", department: "Business and Technical", levels: ["Grade 10"], teachers: 1, lessonsPerWeek: 3, status: "pending" },
-  { id: "s8", name: "Agriculture", code: "AGR", kind: "elective", department: "Sciences", levels: ["Grade 10", "Grade 11"], teachers: 0, lessonsPerWeek: 3, status: "archived" },
-];
-
-const SAMPLE_DEPARTMENTS = ["Mathematics", "Sciences", "Languages", "Humanities", "Business and Technical", "Arts and Sports"];
-const SAMPLE_PATHWAYS = ["Core (all pathways)", "STEM", "Social Sciences", "Arts and Sports Science"];
-const SAMPLE_TEACHERS: TeacherOption[] = [
-  { id: "t1", name: "Mr. Otieno", department: "Mathematics" },
-  { id: "t2", name: "Mrs. Kamau", department: "Sciences" },
-  { id: "t3", name: "Ms. Achieng", department: "Languages" },
-  { id: "t4", name: "Mr. Mutua", department: "Business and Technical" },
-  { id: "t5", name: "Mrs. Wambui", department: "Humanities" },
-  { id: "t6", name: "Mr. Barasa", department: "Sciences" },
-];
-const SAMPLE_SCALES: GradeScaleOption[] = [
-  { id: "g1", name: "School percentage bands" },
-  { id: "g2", name: "Competency levels" },
-];
-const SAMPLE_LEVELS = ["Grade 10", "Grade 11", "Grade 12"];
-const SAMPLE_STREAMS = ["East", "West", "North", "South"];
-const SAMPLE_TERMS = ["Term 1", "Term 2", "Term 3"];
-
-
+async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const res = await fetch(apiUrl(path), {
+    method,
+    headers: { ...authHeaders(), ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    const first = json?.errors ? Object.values(json.errors as Record<string, string[]>)[0]?.[0] : null;
+    throw new Error(first ?? json?.message ?? `The server responded with ${res.status}.`);
+  }
+  return json as T;
+}
 
 interface FormState {
   name: string;
   code: string;
   shortName: string;
-  department: string;
+  departmentId: string;
   kind: "" | SubjectKind;
-  pathway: string;
+  pathwayIds: string[];
   description: string;
   terms: string[];
   levels: string[];
@@ -142,9 +96,9 @@ const emptyForm = (terms: string[]): FormState => ({
   name: "",
   code: "",
   shortName: "",
-  department: "",
+  departmentId: "",
   kind: "",
-  pathway: "",
+  pathwayIds: [],
   description: "",
   terms: [...terms],
   levels: [],
@@ -167,7 +121,7 @@ const emptyForm = (terms: string[]): FormState => ({
 const FOCUS_ORDER: (keyof Errors)[] = [
   "name",
   "code",
-  "department",
+  "departmentId",
   "kind",
   "levels",
   "terms",
@@ -182,7 +136,7 @@ const FOCUS_ORDER: (keyof Errors)[] = [
 const FIELD_ID: Record<string, string> = {
   name: "sub-name",
   code: "sub-code",
-  department: "sub-department",
+  departmentId: "sub-departmentId",
   kind: "sub-kind",
   levels: "sub-levels",
   terms: "sub-terms",
@@ -214,15 +168,15 @@ function validate(f: FormState, existing: SubjectRow[], mode: SubmitMode): Error
 
   if (!code) {
     e.code = "Enter a subject code.";
-  } else if (!/^[A-Z0-9]{2,8}$/.test(code)) {
-    e.code = "Use 2 to 8 letters or numbers, with no spaces.";
-  } else if (existing.some((s) => s.code === code)) {
+  } else if (!/^[A-Z0-9-]{2,10}$/.test(code)) {
+    e.code = "Use 2 to 10 letters, numbers or hyphens, with no spaces.";
+  } else if (existing.some((s) => s.code.toUpperCase() === code)) {
     e.code = "This code is already used by another subject.";
   }
 
   if (mode === "draft") return e;
 
-  if (!f.department) e.department = "Choose the department that owns this subject.";
+  if (!f.departmentId) e.departmentId = "Choose the department that owns this subject.";
   if (!f.kind) e.kind = "Choose whether the subject is core or elective.";
   if (f.levels.length === 0) e.levels = "Choose at least one class level.";
   if (f.terms.length === 0) e.terms = "Choose at least one term.";
@@ -315,283 +269,6 @@ function CheckGroup({
   );
 }
 
-/* ------------------------------------------------------------------ */
-/* Sidebar (same shell as the other dashboards)                        */
-/* ------------------------------------------------------------------ */
-
-type IconName =
-  | "dashboard"
-  | "approvals"
-  | "overview"
-  | "subjects"
-  | "students"
-  | "attendance"
-  | "marks"
-  | "fees"
-  | "reports"
-  | "insights"
-  | "controls"
-  | "messages"
-  | "announcements"
-  | "users"
-  | "audit"
-  | "profile"
-  | "menu"
-  | "close";
-
-const ICONS: Record<IconName, ReactNode> = {
-  dashboard: (
-    <>
-      <rect x="3" y="3" width="7" height="7" rx="1.5" />
-      <rect x="14" y="3" width="7" height="7" rx="1.5" />
-      <rect x="3" y="14" width="7" height="7" rx="1.5" />
-      <rect x="14" y="14" width="7" height="7" rx="1.5" />
-    </>
-  ),
-  approvals: (
-    <>
-      <circle cx="12" cy="12" r="9" />
-      <path d="M8 12.5l2.7 2.7L16 9.5" />
-    </>
-  ),
-  overview: <path d="M5 20V11M12 20V4M19 20v-6" />,
-  subjects: (
-    <>
-      <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H19v15H5.5A1.5 1.5 0 0 0 4 20.5z" />
-      <path d="M4 20.5A1.5 1.5 0 0 1 5.5 19H19M9 8h6" />
-    </>
-  ),
-  students: (
-    <>
-      <circle cx="9" cy="8" r="3.5" />
-      <path d="M2.5 20c0-3.6 3-5.5 6.5-5.5s6.5 1.9 6.5 5.5" />
-      <path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.8c2 .7 3.5 2.2 3.5 5.2" />
-    </>
-  ),
-  attendance: (
-    <>
-      <rect x="3" y="5" width="18" height="16" rx="2" />
-      <path d="M3 10h18M8 3v4M16 3v4M9 15l2 2 4-4" />
-    </>
-  ),
-  marks: (
-    <>
-      <rect x="5" y="4" width="14" height="17" rx="2" />
-      <path d="M9 4V3h6v1M9 11h6M9 15h6" />
-    </>
-  ),
-  fees: (
-    <>
-      <rect x="3" y="6" width="18" height="14" rx="2" />
-      <path d="M3 10h18M16 15h2" />
-    </>
-  ),
-  reports: <path d="M4 19h16M7 16v-4M12 16V8M17 16v-7" />,
-  insights: <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM18 16l.8 2.2L21 19l-2.2.8L18 22l-.8-2.2L15 19l2.2-.8z" />,
-  controls: (
-    <>
-      <path d="M4 7h10M18 7h2M4 17h2M10 17h10" />
-      <circle cx="16" cy="7" r="2" />
-      <circle cx="8" cy="17" r="2" />
-    </>
-  ),
-  messages: (
-    <>
-      <rect x="3" y="5" width="18" height="14" rx="2" />
-      <path d="M3 7l9 7 9-7" />
-    </>
-  ),
-  announcements: (
-    <>
-      <path d="M4 10v4h3l8 4V6L7 10H4z" />
-      <path d="M18.5 9.5a4 4 0 0 1 0 5" />
-    </>
-  ),
-  users: (
-    <>
-      <circle cx="12" cy="8" r="4" />
-      <path d="M4 21c0-4 4-6 8-6s8 2 8 6" />
-    </>
-  ),
-  audit: <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />,
-  profile: (
-    <>
-      <circle cx="12" cy="8" r="4" />
-      <path d="M4 21c0-4 4-6 8-6s8 2 8 6" />
-    </>
-  ),
-  menu: <path d="M4 6h16M4 12h16M4 18h16" />,
-  close: <path d="M6 6l12 12M18 6L6 18" />,
-};
-
-function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {ICONS[name]}
-    </svg>
-  );
-}
-
-interface NavItem {
-  key: string;
-  label: string;
-  icon: IconName;
-  badge?: number;
-}
-
-interface NavGroup {
-  group: string;
-  items: NavItem[];
-}
-
-/** Menus follow sections 4.3 and 4.4 of the design document. */
-function buildMenu(role: "hoi" | "deputy", pending: number): NavGroup[] {
-  const dashboard: NavItem = { key: "dashboard", label: "Dashboard", icon: "dashboard" };
-  const approvals: NavItem = { key: "approvals", label: "Approvals", icon: "approvals", badge: pending };
-  const subjects: NavItem = { key: "subjects", label: "Subjects", icon: "subjects" };
-  const profile: NavItem = { key: "profile", label: "My Profile", icon: "profile" };
-
-  if (role === "hoi") {
-    return [
-      { group: "Overview", items: [dashboard, approvals] },
-      {
-        group: "Academics",
-        items: [
-          { key: "academic-overview", label: "Academic Overview", icon: "overview" },
-          subjects,
-          { key: "students", label: "Students", icon: "students" },
-          { key: "attendance", label: "Attendance", icon: "attendance" },
-          { key: "marks", label: "Marks and Report Cards", icon: "marks" },
-        ],
-      },
-      {
-        group: "Finance",
-        items: [
-          { key: "fees", label: "Fee Management", icon: "fees" },
-          { key: "reports", label: "Financial Reports", icon: "reports" },
-        ],
-      },
-      {
-        group: "AI",
-        items: [
-          { key: "ai-insights", label: "AI Insights", icon: "insights" },
-          { key: "ai-controls", label: "AI Controls", icon: "controls" },
-        ],
-      },
-      {
-        group: "Communication",
-        items: [
-          { key: "messages", label: "Messages", icon: "messages" },
-          { key: "announcements", label: "Announcements", icon: "announcements" },
-        ],
-      },
-      {
-        group: "Administration",
-        items: [
-          { key: "users", label: "User Management", icon: "users" },
-          { key: "audit", label: "Audit Log and School Settings", icon: "audit" },
-        ],
-      },
-      { group: "Account", items: [profile] },
-    ];
-  }
-
-  return [
-    { group: "Overview", items: [dashboard, approvals] },
-    {
-      group: "Academics",
-      items: [
-        { key: "classes", label: "Classes and Timetable", icon: "attendance" },
-        subjects,
-        { key: "students", label: "Students", icon: "students" },
-        { key: "attendance", label: "Attendance", icon: "attendance" },
-        { key: "marks", label: "Marks and Report Cards", icon: "marks" },
-      ],
-    },
-    { group: "AI", items: [{ key: "ai-insights", label: "AI Insights", icon: "insights" }] },
-    {
-      group: "Communication",
-      items: [
-        { key: "messages", label: "Messages", icon: "messages" },
-        { key: "announcements", label: "Announcements", icon: "announcements" },
-      ],
-    },
-    { group: "Account", items: [profile] },
-  ];
-}
-
-function Sidebar({
-  role,
-  pending,
-  userName,
-  open,
-  onClose,
-  onNavigate,
-}: {
-  role: "hoi" | "deputy";
-  pending: number;
-  userName: string;
-  open: boolean;
-  onClose: () => void;
-  onNavigate?: (key: string) => void;
-}) {
-  const menu = useMemo(() => buildMenu(role, pending), [role, pending]);
-
-  return (
-    <aside id="portal-sidebar" className={`ss-sidebar${open ? " is-open" : ""}`}>
-      <div className="ss-brand">
-        <span className="ss-logo" aria-hidden="true">
-          <strong>SP</strong>
-        </span>
-        <div className="ss-brand-text">
-          <strong>Senior School</strong>
-          <em>{role === "hoi" ? "Head of Institution" : "Deputy / DoS"}</em>
-          <small>PORTAL</small>
-        </div>
-        <button type="button" className="ss-close" aria-label="Close menu" onClick={onClose}>
-          <Icon name="close" />
-        </button>
-      </div>
-
-      <nav className="ss-nav" aria-label="Main navigation">
-        {menu.map((group) => (
-          <div className="ss-group" key={group.group}>
-            <p className="ss-group-label">{group.group}</p>
-            {group.items.map((item) => {
-              const active = item.key === "subjects";
-              return (
-                <a
-                  key={item.key}
-                  href={`#${item.key}`}
-                  className={`ss-link${active ? " is-active" : ""}`}
-                  aria-current={active ? "page" : undefined}
-                  onClick={(e) => {
-                    onClose();
-                    if (onNavigate) {
-                      e.preventDefault();
-                      onNavigate(item.key);
-                    }
-                  }}
-                >
-                  <Icon name={item.icon} />
-                  <span>{item.label}</span>
-                  {item.badge ? (
-                    <em className="ss-badge" style={{ fontStyle: "normal" }}>
-                      {item.badge}
-                    </em>
-                  ) : null}
-                </a>
-              );
-            })}
-          </div>
-        ))}
-      </nav>
-
-      <div className="ss-side-foot">{userName}</div>
-    </aside>
-  );
-}
-
 const STATUS_LABEL: Record<SubjectStatus, string> = {
   active: "Active",
   pending: "Pending approval",
@@ -603,33 +280,101 @@ const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter((x
 
 
 
-export default function AddSubject({
-  submitterRole = "hoi",
-  academicYear = "2026",
-  existing = SAMPLE_EXISTING,
-  departments = SAMPLE_DEPARTMENTS,
-  pathways = SAMPLE_PATHWAYS,
-  teachers = SAMPLE_TEACHERS,
-  gradeScales = SAMPLE_SCALES,
-  levels = SAMPLE_LEVELS,
-  streams = SAMPLE_STREAMS,
-  terms = SAMPLE_TERMS,
-  onSave,
-  onEdit,
-  onArchive,
-  onNavigate,
-  theme = "light",
-  userName,
-  pendingApprovals,
-}: AddSubjectProps) {
-  const [form, setForm] = useState<FormState>(() => emptyForm(terms));
+const toForm = (s: SubjectRow): FormState => ({
+  name: s.name,
+  code: s.code,
+  shortName: s.shortName,
+  departmentId: s.departmentId,
+  kind: s.kind,
+  pathwayIds: s.pathwayIds,
+  description: s.description,
+  terms: s.terms,
+  levels: s.levels,
+  streams: s.streams,
+  lessonsPerWeek: String(s.lessonsPerWeek ?? 4),
+  doubleLessons: s.doubleLessons,
+  teacherIds: s.teacherIds,
+  leadTeacherId: s.leadTeacherId,
+  gradeScaleId: s.gradeScaleId,
+  cat: String(s.weights.cat),
+  project: String(s.weights.project),
+  exam: String(s.weights.exam),
+  aiEnabled: s.aiEnabled,
+  aiPauseDuringExams: s.aiPauseDuringExams,
+  effectiveTerm: s.effectiveTerm,
+  approverNote: s.approverNote,
+});
+
+const EMPTY: PageData = {
+  academicYear: "", subjects: [], departments: [], pathways: [], teachers: [], gradeScales: [], levels: [], streams: [], terms: [],
+};
+
+export default function AddSubject() {
+  const submitterRole = getUser()?.role === "DEPUTY" ? "deputy" : "hoi";
+
+  const [data, setData] = useState<PageData>(EMPTY);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+
+  const [form, setForm] = useState<FormState>(() => emptyForm([]));
   const [errors, setErrors] = useState<Errors>({});
   const [banner, setBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
 
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | SubjectStatus>("all");
+
+  const { academicYear, departments, pathways, teachers, gradeScales, levels, streams, terms } = data;
+  const existing = data.subjects;
+  const editing = existing.find((s) => s.id === editingId);
+
+  const load = useCallback(async () => {
+    setLoadError("");
+    try {
+      setData(await api<PageData>("/manage/subjects"));
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : "Could not load subjects.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  /* A new subject starts with every term ticked. */
+  useEffect(() => {
+    if (terms.length) setForm((f) => (f.terms.length || f.name ? f : { ...f, terms: [...terms] }));
+  }, [terms]);
+
+  const clearForm = () => {
+    setEditingId(null);
+    setForm(emptyForm(terms));
+    setErrors({});
+  };
+
+  const startEdit = (s: SubjectRow) => {
+    setEditingId(s.id);
+    setForm(toForm(s));
+    setErrors({});
+    setBanner(null);
+    requestAnimationFrame(() => document.getElementById("sub-name")?.focus());
+  };
+
+  const changeStatus = async (s: SubjectRow, status: "active" | "archived", question: string) => {
+    if (!window.confirm(question)) return;
+    setBanner(null);
+    setLoadError("");
+    try {
+      await api(`/manage/subjects/${s.id}/status`, "POST", { status });
+      if (editingId === s.id) clearForm();
+      await load();
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : "The change could not be saved.");
+    }
+  };
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }));
 
@@ -652,7 +397,7 @@ export default function AddSubject({
   }, [existing, query, statusFilter]);
 
   const counts = useMemo(() => {
-    const live = existing.filter((s) => s.status !== "archived");
+    const live = existing.filter((s) => s.status === "active");
     return {
       total: live.length,
       core: live.filter((s) => s.kind === "core").length,
@@ -678,7 +423,7 @@ export default function AddSubject({
 
   const run = async (mode: SubmitMode) => {
     setBanner(null);
-    const errs = validate(form, existing, mode);
+    const errs = validate(form, existing.filter((s) => s.id !== editingId), mode);
     setErrors(errs);
 
     const first = FOCUS_ORDER.find((k) => errs[k]);
@@ -687,45 +432,35 @@ export default function AddSubject({
       return;
     }
 
-    const payload: SubjectPayload = {
+    const { cat, project, exam, ...rest } = form;
+    const payload = {
+      ...rest,
+      mode,
       name: form.name.trim(),
       code: form.code.trim().toUpperCase(),
-      shortName: form.shortName.trim(),
-      department: form.department,
-      kind: (form.kind || "core") as SubjectKind,
-      pathway: form.pathway,
-      description: form.description.trim(),
-      academicYear,
-      terms: form.terms,
-      levels: form.levels,
-      streams: form.streams,
-      lessonsPerWeek: Number(form.lessonsPerWeek),
-      doubleLessons: form.doubleLessons,
-      teacherIds: form.teacherIds,
-      leadTeacherId: form.leadTeacherId,
-      gradeScaleId: form.gradeScaleId,
-      weights: { cat: num(form.cat) || 0, project: num(form.project) || 0, exam: num(form.exam) || 0 },
-      aiEnabled: form.aiEnabled,
-      aiPauseDuringExams: form.aiPauseDuringExams,
-      effectiveTerm: form.effectiveTerm,
-      approverNote: form.approverNote.trim(),
+      kind: form.kind || null,
+      departmentId: form.departmentId || null,
+      leadTeacherId: form.leadTeacherId || null,
+      gradeScaleId: form.gradeScaleId || null,
+      lessonsPerWeek: form.lessonsPerWeek ? Number(form.lessonsPerWeek) : null,
+      weights: { cat: num(cat) || 0, project: num(project) || 0, exam: num(exam) || 0 },
     };
 
     setBusy(true);
     try {
-      await onSave?.(payload, mode);
+      if (editingId) await api(`/manage/subjects/${editingId}`, "PUT", payload);
+      else await api("/manage/subjects", "POST", payload);
+
       const subject = `“${payload.name}”`;
-      if (mode === "draft") {
-        setBanner(`${subject} was saved as a draft. It is not visible to teachers or learners yet.`);
-      } else if (submitterRole === "hoi") {
-        setBanner(`${subject} was added and is active from ${payload.effectiveTerm}.`);
-      } else {
-        setBanner(`${subject} was sent to the Head of Institution for approval. You will be notified of the decision.`);
-      }
-      setForm(emptyForm(terms));
-      setErrors({});
-    } catch {
-      setErrors({ form: "The subject could not be saved. Check your connection and try again." });
+      if (mode === "draft") setBanner(`${subject} was saved as a draft.`);
+      else if (submitterRole === "hoi") setBanner(`${subject} was saved and is active.`);
+      else setBanner(`${subject} was sent to the Head of Institution for approval.`);
+
+      clearForm();
+      await load();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (e) {
+      setErrors({ form: e instanceof Error ? e.message : "The subject could not be saved." });
     } finally {
       setBusy(false);
     }
@@ -736,17 +471,24 @@ export default function AddSubject({
     void run("submit");
   };
 
-  const submitLabel = submitterRole === "hoi" ? "Add subject" : "Submit for approval";
+  const submitLabel = submitterRole === "deputy" ? "Submit for approval" : editing ? "Save changes" : "Add subject";
 
   const content = (
     <div className="rl-page">
       <header className="rl-head">
-        <h1>Add a subject</h1>
+        <h1>{editing ? `Edit ${editing.name}` : "Add a subject"}</h1>
         <p>
           Add a subject to the school, choose where it is taught and who teaches it, and set how it is assessed. Subjects are archived, never
           deleted, so past marks and report cards stay intact.
         </p>
       </header>
+
+      {loading ? <p role="status">Loading subjects…</p> : null}
+      {loadError ? (
+        <p className="rl-err" role="alert">
+          {loadError} <button type="button" className="rl-btn rl-btn-sm" onClick={() => void load()}>Retry</button>
+        </p>
+      ) : null}
 
       {banner ? (
         <div className="rl-ok" role="status">
@@ -825,31 +567,30 @@ export default function AddSubject({
                     <td>
                       <strong>{s.name}</strong>
                       <small>
-                        {s.code} · {s.department}
+                        {s.code} · {s.department || "No department"}
                       </small>
                     </td>
                     <td>{s.kind === "core" ? "Core" : "Elective"}</td>
-                    <td>{s.levels.map((l) => l.replace(/^Grade /, "")).join(", ")}</td>
-                    <td className="rl-num">{s.teachers}</td>
-                    <td className="rl-num">{s.lessonsPerWeek}</td>
+                    <td>{s.levels.map((l) => l.replace(/^Grade /, "")).join(", ") || "–"}</td>
+                    <td className="rl-num">{s.teacherIds.length}</td>
+                    <td className="rl-num">{s.lessonsPerWeek ?? "–"}</td>
                     <td>
                       <span className={`rl-status ${s.status}`}>{STATUS_LABEL[s.status]}</span>
                     </td>
                     <td>
                       <div className="rl-row-actions">
-                        <button type="button" className="rl-btn rl-btn-sm" onClick={() => onEdit?.(s.id)} disabled={s.status === "archived"}>
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          className="rl-btn rl-btn-sm"
-                          disabled={s.status === "archived"}
-                          onClick={() => {
-                            if (window.confirm(`Archive ${s.name}? It will stop appearing in new timetables. Past marks stay on record.`)) onArchive?.(s.id);
-                          }}
-                        >
-                          Archive
-                        </button>
+                        {s.status !== "archived" && (submitterRole === "hoi" || s.status !== "active") ? (
+                          <button type="button" className="rl-btn rl-btn-sm" onClick={() => startEdit(s)}>Edit</button>
+                        ) : null}
+                        {submitterRole === "hoi" && s.status === "pending" ? (
+                          <button type="button" className="rl-btn rl-btn-sm" onClick={() => void changeStatus(s, "active", `Approve ${s.name}?`)}>Approve</button>
+                        ) : null}
+                        {submitterRole === "hoi" && s.status === "archived" ? (
+                          <button type="button" className="rl-btn rl-btn-sm" onClick={() => void changeStatus(s, "active", `Restore ${s.name}?`)}>Restore</button>
+                        ) : null}
+                        {submitterRole === "hoi" && s.status !== "archived" ? (
+                          <button type="button" className="rl-btn rl-btn-sm" onClick={() => void changeStatus(s, "archived", `Archive ${s.name}? Past marks stay on record.`)}>Archive</button>
+                        ) : null}
                       </div>
                     </td>
                   </tr>
@@ -874,7 +615,7 @@ export default function AddSubject({
                 type="text"
                 value={form.code}
                 onChange={(e) => set("code", e.target.value.toUpperCase())}
-                maxLength={8}
+                maxLength={10}
                 autoComplete="off"
               />
             </Field>
@@ -882,12 +623,12 @@ export default function AddSubject({
               <input {...a("shortName")} type="text" value={form.shortName} onChange={(e) => set("shortName", e.target.value)} maxLength={12} />
             </Field>
 
-            <Field fid="sub-department" label="Department" error={errors.department}>
-              <select {...a("department")} value={form.department} onChange={(e) => set("department", e.target.value)}>
+            <Field fid="sub-departmentId" label="Department" error={errors.departmentId}>
+              <select {...a("departmentId")} value={form.departmentId} onChange={(e) => set("departmentId", e.target.value)}>
                 <option value="">Select department</option>
                 {departments.map((d) => (
-                  <option key={d} value={d}>
-                    {d}
+                  <option key={d.id} value={d.id}>
+                    {d.name}
                   </option>
                 ))}
               </select>
@@ -899,21 +640,17 @@ export default function AddSubject({
                 <option value="elective">Elective (learners choose it)</option>
               </select>
             </Field>
-            <Field fid="sub-pathway" label="Curriculum pathway" optional hint="Used by Career Pathways to suggest subject combinations.">
-              <select {...a("pathway")} value={form.pathway} onChange={(e) => set("pathway", e.target.value)}>
-                <option value="">Not specified</option>
-                {pathways.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
-            </Field>
-
             <Field fid="sub-description" label="Description" optional span>
               <textarea {...a("description")} value={form.description} onChange={(e) => set("description", e.target.value)} />
             </Field>
           </div>
+          <CheckGroup
+            fid="sub-pathwayIds"
+            legend="Curriculum pathways (optional)"
+            options={pathways.map((p) => ({ value: p.id, label: p.name }))}
+            value={form.pathwayIds}
+            onToggle={(v) => set("pathwayIds", toggle(form.pathwayIds, v))}
+          />
         </section>
 
         <section className="rl-card">
@@ -974,7 +711,7 @@ export default function AddSubject({
           <CheckGroup
             fid="sub-teacherIds"
             legend="Subject teachers"
-            options={teachers.map((t) => ({ value: t.id, label: `${t.name} · ${t.department}` }))}
+            options={teachers.map((t) => ({ value: t.id, label: t.department ? `${t.name} · ${t.department}` : t.name }))}
             value={form.teacherIds}
             onToggle={toggleTeacher}
             error={errors.teacherIds}
@@ -1066,13 +803,16 @@ export default function AddSubject({
           <h2>Start and approval</h2>
           <p className="rl-note">
             {submitterRole === "hoi"
-              ? "As Head of Institution, the subject becomes active from the term you choose. The change is recorded in the audit log."
+              ? "As Head of Institution, the subject becomes active from the term you choose. You can edit or archive it later."
               : "The Head of Institution approves new subjects. Until then the subject stays pending and is not visible to teachers or learners."}
           </p>
           <div className="rl-grid">
             <Field fid="sub-effectiveTerm" label="Starts in" error={errors.effectiveTerm}>
               <select {...a("effectiveTerm")} value={form.effectiveTerm} onChange={(e) => set("effectiveTerm", e.target.value)}>
                 <option value="">Select term</option>
+                {form.effectiveTerm && !terms.some((t) => `${t}, ${academicYear}` === form.effectiveTerm) ? (
+                  <option value={form.effectiveTerm}>{form.effectiveTerm}</option>
+                ) : null}
                 {terms.map((t) => (
                   <option key={t} value={`${t}, ${academicYear}`}>
                     {t}, {academicYear}
@@ -1099,17 +839,18 @@ export default function AddSubject({
             className="rl-btn"
             disabled={busy}
             onClick={() => {
-              setForm(emptyForm(terms));
-              setErrors({});
+              clearForm();
               setBanner(null);
             }}
           >
-            Clear form
+            {editing ? "Cancel editing" : "Clear form"}
           </button>
-          <button type="button" className="rl-btn" disabled={busy} onClick={() => void run("draft")}>
-            Save as draft
-          </button>
-          <button type="submit" className="rl-btn rl-primary" disabled={busy}>
+          {editing?.status !== "active" ? (
+            <button type="button" className="rl-btn" disabled={busy} onClick={() => void run("draft")}>
+              Save as draft
+            </button>
+          ) : null}
+          <button type="submit" className="rl-btn rl-primary" disabled={busy || loading}>
             {busy ? "Saving…" : submitLabel}
           </button>
         </div>
@@ -1117,27 +858,9 @@ export default function AddSubject({
     </div>
   );
 
-  const pending = pendingApprovals ?? counts.pending;
-  const who = userName ?? (submitterRole === "hoi" ? "Head of Institution" : "Deputy / Director of Studies");
-
   return (
-    <div className="ss-shell" data-theme={theme}>
-      <Sidebar role={submitterRole} pending={pending} userName={who} open={menuOpen} onClose={() => setMenuOpen(false)} onNavigate={onNavigate} />
-      <div className={`ss-scrim${menuOpen ? " is-open" : ""}`} onClick={() => setMenuOpen(false)} aria-hidden="true" />
-
-      <div className="ss-main">
-        <header className="ss-header">
-          <button type="button" className="ss-h-icon ss-h-burger" aria-label="Open menu" aria-controls="portal-sidebar" onClick={() => setMenuOpen(true)}>
-            <Icon name="menu" />
-          </button>
-          <div className="ss-h-title">
-            <p className="ss-h-name">Subjects</p>
-            <span>Academics</span>
-          </div>
-        </header>
-
-        <main className="ss-content">{content}</main>
-      </div>
-    </div>
+    <RoleLayout title="Subjects" subtitle="Academics">
+      {content}
+    </RoleLayout>
   );
 }
