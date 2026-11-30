@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import HeaderSection, { type Theme, type HeaderAction } from "../components/HeaderSection";
-import { logout as apiLogout } from "../api/authApi"; // adjust the path to where authApi.ts lives
+import { logout as apiLogout, apiUrl, authHeaders, getUser } from "../api/authApi"; // adjust the path to where authApi.ts lives
 
 
 export type Role = "HOI" | "DEPUTY" | "TEACHER" | "FINANCE";
@@ -309,70 +309,90 @@ export function DashboardLayout({
 
 /* ---------- 4. HOI dashboard page ---------- */
 
+/** One pathway as returned by GET /hoi/dashboard. */
 export interface Pathway {
   id: string;
   name: string;
-  icon: IconName;
   summary: string;
   tracks: string[];
-  learners?: number; // optional: learners enrolled in this pathway
+  learners: number | null; // null when the database has no pathway data for learners yet
 }
 
+/** Exactly what HoiDashboardController@show returns. */
 export interface HoiData {
   learners: number;
-  teachers: number; // teachers and support staff
-  classes: number;
+  subjects: number;
   pathways: Pathway[];
 }
 
-/* Sample data - replace with API results */
-const SAMPLE: HoiData = {
-  learners: 412,
-  teachers: 26,
-  classes: 9,
-  pathways: [
-    {
-      id: "stem",
-      name: "STEM",
-      icon: "bolt",
-      summary: "Science, technology, engineering and mathematics.",
-      tracks: ["Pure Sciences", "Applied Sciences", "Technical Engineering", "Career and Technology Studies"],
-      learners: 168,
-    },
-    {
-      id: "social",
-      name: "Social Sciences",
-      icon: "book",
-      summary: "Languages, humanities and business studies.",
-      tracks: ["Languages and Literature", "Humanities and Business Studies", "Religious Studies"],
-      learners: 142,
-    },
-    {
-      id: "arts",
-      name: "Arts and Sports Science",
-      icon: "sparkles",
-      summary: "Creative arts, performance and sports.",
-      tracks: ["Music and Dance", "Theatre and Film", "Fine Art", "Sports Science"],
-      learners: 102,
-    },
-  ],
+/** Picks an icon for a pathway from its name. */
+const pathwayIcon = (name: string): IconName => {
+  const n = name.toLowerCase();
+  if (n.includes("stem") || n.includes("science") && !n.includes("social") && !n.includes("sports")) return "bolt";
+  if (n.includes("social")) return "book";
+  if (n.includes("art") || n.includes("sport")) return "sparkles";
+  return "book";
+};
+
+const messageFrom = async (res: Response): Promise<string> => {
+  if (res.status === 401) return "Your session has ended. Please sign in again.";
+  if (res.status === 403) return "You do not have permission to see this dashboard.";
+  try {
+    const body = await res.json();
+    if (body?.message) return body.message as string;
+  } catch {
+    /* not JSON */
+  }
+  return `Could not load the dashboard (${res.status}).`;
 };
 
 interface HoiProps {
-  data?: HoiData;
   user?: LayoutUser;
   onNavigate?: (route: string, key: string) => void;
   onLogout?: () => void;
 }
 
-function HoiDashboard({
-  data = SAMPLE,
-  user = { name: "Head of Institution", roleLabel: "HOI", avatarUrl: undefined },
-  onNavigate, onLogout,
-}: HoiProps) {
+function HoiDashboard({ user, onNavigate, onLogout }: HoiProps) {
   const [filter, setFilter] = useState("");
+  const [data, setData] = useState<HoiData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const navigate = useNavigate();
   const menu = useMemo(() => buildMenu("HOI"), []);
+
+  const me = useMemo(() => getUser(), []);
+  const layoutUser: LayoutUser = user ?? {
+    name: me?.name || "Head of Institution",
+    roleLabel: "HOI",
+    avatarUrl: undefined,
+  };
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    setLoading(true);
+    setError("");
+    try {
+      const res = await fetch(apiUrl("/hoi/dashboard"), { headers: authHeaders(), signal });
+      if (!res.ok) throw new Error(await messageFrom(res));
+      setData((await res.json()) as HoiData);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      setError(
+        err instanceof TypeError
+          ? "Could not reach the server. Check that the backend is running."
+          : err instanceof Error
+            ? err.message
+            : "Could not load the dashboard.",
+      );
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const ctl = new AbortController();
+    void load(ctl.signal);
+    return () => ctl.abort();
+  }, [load]);
 
   const go = (route: string, key = "") => {
     if (!route) return;
@@ -391,30 +411,40 @@ function HoiDashboard({
     }))
     .filter((g) => g.items.length > 0);
 
-  const stats: { label: string; value: number; icon: IconName; route: string }[] = [
-    { label: "Learners", value: data.learners, icon: "cap", route: "/Students" },
-    { label: "Teachers / Staff", value: data.teachers, icon: "users", route: "/Register/Teacher" },
-    { label: "Classes", value: data.classes, icon: "book", route: "/Academic/Overview" },
+  const pathways = data?.pathways ?? [];
+  const show = (n: number | undefined) => (data && n !== undefined ? n.toLocaleString() : "…");
+
+  const stats: { label: string; value: string; icon: IconName; route: string }[] = [
+    { label: "Learners", value: show(data?.learners), icon: "cap", route: "/Students" },
+    { label: "Pathways", value: show(data ? pathways.length : undefined), icon: "bolt", route: "/Explore/Pathways" },
+    { label: "Subjects", value: show(data?.subjects), icon: "book", route: "/add/Subjects" },
   ];
 
   return (
     <DashboardLayout
       role="HOI"
-      user={user}
+      user={layoutUser}
       title="Head of Institution Dashboard"
       onNavigate={onNavigate}
       onLogout={onLogout}
       headerAction={{ label: "Announcements", icon: "megaphone", onClick: () => go("/Announcements", "announcements") }}
     >
+      {error && (
+        <p className="ss-field-err" role="alert" style={{ display: "flex", alignItems: "center", gap: 12, margin: 0 }}>
+          {error}
+          <button type="button" className="ss-btn ss-btn-sm" onClick={() => void load()}>Retry</button>
+        </p>
+      )}
+
       {/* School at a glance */}
-      <section className="ss-glance" aria-label="School at a glance">
+      <section className="ss-glance" aria-label="School at a glance" aria-busy={loading}>
         <div className="ss-stats">
           {stats.map((s) => (
             <button key={s.label} type="button" className="ss-card ss-stat" onClick={() => go(s.route)}>
               <span className="ss-stat-icon"><Icon name={s.icon} size={22} /></span>
               <span className="ss-stat-body">
                 <small>{s.label}</small>
-                <b>{s.value.toLocaleString()}</b>
+                <b>{s.value}</b>
               </span>
             </button>
           ))}
@@ -427,23 +457,32 @@ function HoiDashboard({
               Explore pathways <Icon name="arrow" size={14} />
             </button>
           </header>
-          <div className="ss-pathway-grid">
-            {data.pathways.map((p) => (
-              <div key={p.id} className="ss-pathway">
-                <div className="ss-pathway-top">
-                  <span className="ss-pathway-icon"><Icon name={p.icon} size={18} /></span>
-                  <div>
-                    <strong>{p.name}</strong>
-                    {p.learners !== undefined && <small>{p.learners} learners</small>}
+
+          {loading && !data ? (
+            <p className="ss-muted" role="status" style={{ margin: "14px 0 0" }}>Loading pathways…</p>
+          ) : pathways.length === 0 ? (
+            <p className="ss-empty" style={{ margin: "14px 0 0" }}>No pathways have been set up yet.</p>
+          ) : (
+            <div className="ss-pathway-grid">
+              {pathways.map((p) => (
+                <div key={p.id} className="ss-pathway">
+                  <div className="ss-pathway-top">
+                    <span className="ss-pathway-icon"><Icon name={pathwayIcon(p.name)} size={18} /></span>
+                    <div>
+                      <strong>{p.name}</strong>
+                      {p.learners !== null && <small>{p.learners.toLocaleString()} {p.learners === 1 ? "learner" : "learners"}</small>}
+                    </div>
                   </div>
+                  {p.summary && <p>{p.summary}</p>}
+                  {p.tracks.length > 0 && (
+                    <ul className="ss-chips">
+                      {p.tracks.map((t) => <li key={t}>{t}</li>)}
+                    </ul>
+                  )}
                 </div>
-                <p>{p.summary}</p>
-                <ul className="ss-chips">
-                  {p.tracks.map((t) => <li key={t}>{t}</li>)}
-                </ul>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </article>
       </section>
 

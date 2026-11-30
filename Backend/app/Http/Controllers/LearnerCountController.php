@@ -120,16 +120,32 @@ class LearnerCountController extends Controller
     }
 
     /** Teachers only. Returns every stream in the school, keyed by id. */
-    private function streams(Request $request)
+   /*  private function streams(Request $request)
     {
-        abort_unless(strtoupper($request->user()->role) === 'TEACHER', 403, 'This page is for teachers.');
+        abort_unless(strtoupper($request->user()->role) === ['TEACHER','ADMIN','HOI'], 403, 'This page is for teachers.');
 
         return DB::table('streams as st')
             ->join('grades as g', 'g.id', '=', 'st.grade_id')
             ->get(['st.id', 'st.name', 'g.level'])
             ->keyBy('id');
     }
+            
+    */
+        /** Teachers, Admin and HOI only. Returns every stream in the school, keyed by id. */
+    private function streams(Request $request)
+    {
+        abort_unless($request->user(), 401, 'Your session has ended. Please sign in again.');
+        abort_unless(
+            in_array(strtoupper((string) $request->user()->role), ['TEACHER', 'ADMIN', 'HOI','DEPUTY'], true),
+            403,
+            'You do not have access to learner records.'
+        );
 
+        return DB::table('streams as st')
+            ->join('grades as g', 'g.id', '=', 'st.grade_id')
+            ->get(['st.id', 'st.name', 'g.level'])
+            ->keyBy('id');
+    }
     /** Turns every filled or empty column into a label and value, skipping internal ones. */
     private function details(array $attributes): array
     {

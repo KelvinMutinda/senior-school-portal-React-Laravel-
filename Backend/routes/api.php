@@ -16,6 +16,7 @@ use App\Http\Controllers\Teacher\ProgressRecordsController;
 use App\Http\Controllers\Teacher\AttendanceController;
 use App\Http\Controllers\TeacherClassesController;
 use App\Http\Controllers\AnnouncementController;
+use App\Http\Controllers\HoiDashboardController;
 
 
 Route::post('/login', [LoginController::class, 'login']);
@@ -27,6 +28,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/teacher/attendance/register', [AttendanceController::class, 'register']);
     Route::post('/teacher/attendance/register', [AttendanceController::class, 'save']);
     Route::get('/teacher/classes', [TeacherClassesController::class, 'index']);
+    Route::get('/academic/overview', [\App\Http\Controllers\AcademicOverviewController::class, 'show']);
   
 
     Route::get('/announcements', [AnnouncementController::class, 'index']);
@@ -34,6 +36,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/announcements/read-all', [AnnouncementController::class, 'markAllRead']);   // keep above {id}
     Route::post('/announcements/{id}/read', [AnnouncementController::class, 'markRead'])->whereNumber('id');
     Route::delete('/announcements/{id}', [AnnouncementController::class, 'destroy'])->whereNumber('id');
+    Route::get('/hoi/dashboard', [HoiDashboardController::class, 'show']);
 
     // Sign out
     Route::post('/logout', [LoginController::class, 'logout']);

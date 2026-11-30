@@ -1,33 +1,55 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { DashboardLayout } from "./HoiDashboard";
+import { apiUrl, authHeaders } from "../api/authApi";
 
 export type Grade = 10 | 11 | 12;
 type GradeFilter = "all" | Grade;
+
+/** Pass rate and performance bands for one class, from learners' real averages. */
+export interface BandStats {
+  n: number;                         // learners with marks
+  pass: number;                      // % of learners averaging 50 or more
+  below: number;                     // shares as 0 to 1
+  approaching: number;
+  meeting: number;
+  exceeding: number;
+  belowCount: number;                // learners averaging under 40
+}
 
 export interface ClassRow {
   id: string;
   grade: Grade;
   teacher: string;
   learners: number;
+  stats: BandStats | null;
+  prevStats: BandStats | null;
 }
 
-export interface TermData {
-  term: number;                      // 1, 2 or 3
-  year: number;
+export interface ExamOption {
+  id: number;
+  name: string;
+}
+
+/** Exactly what AcademicOverviewController@show returns. */
+export interface OverviewData {
+  yearLabel: string;
+  exams: ExamOption[];
+  examId: number | null;
+  examName: string;
+  prevName: string | null;           // the exam this one is compared with
   classes: ClassRow[];
   subjects: string[];
-  means: number[][];                 // [class][subject] mean score (%) this term
-  prev: number[][];                  // same shape, previous term (for the change arrows)
-  attendance: number[];              // per class, %
-  submitted: boolean[][];            // [class][subject] has the teacher entered marks?
-  trend: { labels: string[]; byGrade: Record<Grade, number[]> };
+  means: (number | null)[][];        // [class][subject] mean %, null when there are no marks
+  prev: (number | null)[][];         // same shape, previous exam
+  offered: boolean[][];              // [class][subject] does this class take the subject?
+  submitted: boolean[][];            // [class][subject] are the marks in?
+  attendance: (number | null)[];     // per class, %
+  trend: { labels: string[]; byGrade: Record<Grade, (number | null)[]> };
 }
 
 interface Props {
-  getTermData?: (term: number) => TermData;
-  currentTerm?: number;
   onNavigate?: (target: "results") => void;
 }
 
@@ -49,8 +71,6 @@ export function Shell({ title, children }: { title: string; children: ReactNode 
 }
 
 const TARGET = 65;                    // school target mean (%)
-const PASS = 50;
-const SD = 14;                        // assumed spread of learner scores around a class mean
 const GRADES: Grade[] = [10, 11, 12];
 
 const DEPARTMENTS: { name: string; subjects: string[] }[] = [
@@ -61,24 +81,13 @@ const DEPARTMENTS: { name: string; subjects: string[] }[] = [
 ];
 
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+const nums = (xs: (number | null)[]) => xs.filter((x): x is number => x !== null);
 const wavg = (vals: number[], weights: number[]) => {
   const w = weights.reduce((a, b) => a + b, 0);
   return w ? vals.reduce((s, v, i) => s + v * weights[i], 0) / w : 0;
 };
 const f1 = (n: number) => n.toFixed(1);
 
-function erf(x: number) {
-  const s = Math.sign(x); const a = Math.abs(x);
-  const t = 1 / (1 + 0.3275911 * a);
-  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-a * a);
-  return s * y;
-}
-const phi = (z: number) => 0.5 * (1 + erf(z / Math.SQRT2));
-const passRate = (mean: number) => (1 - phi((PASS - mean) / SD)) * 100;
-const bandShare = (m: number) => {
-  const b40 = phi((40 - m) / SD), b50 = phi((50 - m) / SD), b80 = phi((80 - m) / SD);
-  return { below: b40, approaching: b50 - b40, meeting: b80 - b50, exceeding: 1 - b80 };
-};
 const tier = (v: number) => (v >= 75 ? 5 : v >= 65 ? 4 : v >= 55 ? 3 : v >= 45 ? 2 : 1);
 const barTone = (v: number) => (v >= 65 ? "hi" : v >= 55 ? "ok" : "lo");
 
@@ -149,7 +158,7 @@ function TrendChart({ labels, series, focus }: { labels: string[]; series: { gra
         </g>
       ))}
       {labels.map((l, i) => (
-        <text key={l} className="ao-axis" x={x(i)} y={H - 10} textAnchor="middle">{l}</text>
+        <text key={l + i} className="ao-axis" x={x(i)} y={H - 10} textAnchor="middle">{l}</text>
       ))}
       <line className="ao-target" x1={L} x2={W - R} y1={y(TARGET)} y2={y(TARGET)} />
       <text className="ao-axis ao-target-l" x={L + 6} y={y(TARGET) - 6}>Target {TARGET}%</text>
@@ -173,102 +182,192 @@ function TrendChart({ labels, series, focus }: { labels: string[]; series: { gra
 }
 
 /* ------------------------------------------------------------------ */
-/* Page content                                                        */
+/* Loading, error and the page itself                                  */
 /* ------------------------------------------------------------------ */
+
+const messageFrom = async (res: Response): Promise<string> => {
+  if (res.status === 401) return "Your session has ended. Please sign in again.";
+  if (res.status === 403) return "You do not have permission to see this page.";
+  try {
+    const body = await res.json();
+    if (body?.message) return body.message as string;
+  } catch {
+    /* not JSON */
+  }
+  return `Could not load the academic overview (${res.status}).`;
+};
+
+function AcademicOverviewContent({ onNavigate }: Props) {
+  const [examId, setExamId] = useState<number | null>(null);   // null = let the server pick the latest exam with marks
+  const [data, setData] = useState<OverviewData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const load = useCallback(async (id: number | null, signal?: AbortSignal) => {
+    setLoading(true);
+    setError("");
+    try {
+      const qs = id ? `?exam_type_id=${id}` : "";
+      const res = await fetch(apiUrl(`/academic/overview${qs}`), { headers: authHeaders(), signal });
+      if (!res.ok) throw new Error(await messageFrom(res));
+      setData((await res.json()) as OverviewData);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      setError(
+        err instanceof TypeError
+          ? "Could not reach the server. Check that the backend is running."
+          : err instanceof Error
+            ? err.message
+            : "Could not load the academic overview.",
+      );
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const ctl = new AbortController();
+    void load(examId, ctl.signal);
+    return () => ctl.abort();
+  }, [load, examId]);
+
+  return (
+    <>
+      {error && (
+        <p className="ss-field-err" role="alert" style={{ display: "flex", alignItems: "center", gap: 12, margin: "0 0 16px" }}>
+          {error}
+          <button type="button" className="ss-btn ss-btn-sm" onClick={() => void load(examId)}>Retry</button>
+        </p>
+      )}
+      {!data && loading && <p className="ss-muted" role="status">Loading the academic overview…</p>}
+      {data && <Overview data={data} loading={loading} onExam={setExamId} onNavigate={onNavigate} />}
+    </>
+  );
+}
 
 type SortKey = "class" | "learners" | "mean" | "change" | "pass" | "attendance" | "marks";
 
-function AcademicOverviewContent({ getTermData = sampleTermData, currentTerm = 2, onNavigate }: Props) {
-  const [term, setTerm] = useState(currentTerm);
+function Overview({ data, loading, onExam, onNavigate }: {
+  data: OverviewData; loading: boolean; onExam: (id: number) => void; onNavigate?: (target: "results") => void;
+}) {
   const [grade, setGrade] = useState<GradeFilter>("all");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "mean", dir: -1 });
 
-  const data = useMemo(() => getTermData(term), [getTermData, term]);
-
   /* one row per class with everything the page needs */
   const rows = useMemo(() => data.classes.map((c, i) => {
-    const mean = avg(data.means[i]);
-    const prevMean = avg(data.prev[i]);
-    const done = data.submitted[i].filter(Boolean).length;
+    const cur = nums(data.means[i]);
+    const mean = avg(cur);
+    const prevMean = nums(data.prev[i]).length ? avg(nums(data.prev[i])) : mean;
+    const offered = data.offered[i].filter(Boolean).length;
+    const done = data.submitted[i].filter((s, si) => s && data.offered[i][si]).length;
+    const pass = c.stats?.pass ?? 0;
     return {
-      ...c, idx: i, mean, prevMean, change: mean - prevMean,
-      pass: passRate(mean), attendance: data.attendance[i],
-      marks: (done / data.subjects.length) * 100, done,
+      ...c, idx: i, mean, hasMeans: cur.length > 0, prevMean, change: mean - prevMean,
+      pass, prevPass: c.prevStats?.pass ?? pass, attendance: data.attendance[i] ?? null,
+      offered, done, marks: offered ? (done / offered) * 100 : 100,
     };
   }), [data]);
 
   const visible = rows.filter((r) => grade === "all" || r.grade === grade);
   const learners = visible.map((r) => r.learners);
+  const hasAnyMarks = rows.some((r) => r.hasMeans);
 
   /* ---- headline numbers ---- */
   const k = useMemo(() => {
-    const mean = wavg(visible.map((r) => r.mean), learners);
-    const prevMean = wavg(visible.map((r) => r.prevMean), learners);
-    const pass = wavg(visible.map((r) => r.pass), learners);
-    const prevPass = wavg(visible.map((r) => passRate(r.prevMean)), learners);
-    const below = visible.reduce((s, r) => s + r.learners * bandShare(r.mean).below, 0);
-    const prevBelow = visible.reduce((s, r) => s + r.learners * bandShare(r.prevMean).below, 0);
-    const total = learners.reduce((a, b) => a + b, 0);
-    const sets = visible.length * data.subjects.length;
+    const withMeans = visible.filter((r) => r.hasMeans);
+    const w = withMeans.map((r) => r.learners);
+    const mean = wavg(withMeans.map((r) => r.mean), w);
+    const prevMean = wavg(withMeans.map((r) => r.prevMean), w);
+    const sw = visible.map((r) => r.stats?.n ?? 0);
+    const pass = wavg(visible.map((r) => r.pass), sw);
+    const prevPass = wavg(visible.map((r) => r.prevPass), sw);
+    const below = visible.reduce((s, r) => s + (r.stats?.belowCount ?? 0), 0);
+    const prevBelow = visible.reduce((s, r) => s + (r.prevStats?.belowCount ?? r.stats?.belowCount ?? 0), 0);
+    const total = visible.reduce((s, r) => s + r.learners, 0);
+    const sets = visible.reduce((s, r) => s + r.offered, 0);
     const done = visible.reduce((s, r) => s + r.done, 0);
-    return { mean, prevMean, pass, prevPass, below: Math.round(below), prevBelow: Math.round(prevBelow), total, sets, done, outstanding: sets - done };
-  }, [visible, learners, data.subjects.length]);
+    return { mean, prevMean, pass, prevPass, below, prevBelow, total, sets, done, outstanding: sets - done };
+  }, [visible]);
 
   /* ---- subjects ranked by learner-weighted mean ---- */
   const subjects = useMemo(() => data.subjects.map((name, si) => {
-    const m = wavg(visible.map((r) => data.means[r.idx][si]), learners);
-    const p = wavg(visible.map((r) => data.prev[r.idx][si]), learners);
-    return { name, mean: m, change: m - p };
-  }).sort((a, b) => b.mean - a.mean), [data, visible, learners]);
+    const w = visible.filter((r) => data.means[r.idx][si] !== null);
+    const mean = wavg(w.map((r) => data.means[r.idx][si] as number), w.map((r) => r.learners));
+    const wp = w.filter((r) => data.prev[r.idx][si] !== null);
+    const change = wp.length
+      ? wavg(wp.map((r) => data.means[r.idx][si] as number), wp.map((r) => r.learners)) - wavg(wp.map((r) => data.prev[r.idx][si] as number), wp.map((r) => r.learners))
+      : 0;
+    return { name, mean, change, has: w.length > 0 };
+  }).sort((a, b) => Number(b.has) - Number(a.has) || b.mean - a.mean), [data, visible]);
+  const ranked = subjects.filter((s) => s.has);
 
   /* ---- performance bands per grade ---- */
   const bandRows = GRADES.map((g) => {
     const rs = rows.filter((r) => r.grade === g);
     const n = rs.reduce((s, r) => s + r.learners, 0);
+    const marked = rs.reduce((s, r) => s + (r.stats?.n ?? 0), 0);
     const share = { below: 0, approaching: 0, meeting: 0, exceeding: 0 };
-    rs.forEach((r) => { const b = bandShare(r.mean); (Object.keys(share) as (keyof typeof share)[]).forEach((key) => { share[key] += (b[key] * r.learners) / n; }); });
-    return { grade: g, n, share };
+    if (marked) {
+      rs.forEach((r) => {
+        if (!r.stats) return;
+        (Object.keys(share) as (keyof typeof share)[]).forEach((key) => { share[key] += (r.stats![key] * r.stats!.n) / marked; });
+      });
+    }
+    return { grade: g, n, marked, share };
   });
 
   /* ---- pass rate per grade ---- */
   const passByGrade = GRADES.map((g) => {
     const rs = rows.filter((r) => r.grade === g);
-    const w = rs.map((r) => r.learners);
-    return { grade: g, pass: wavg(rs.map((r) => r.pass), w), change: wavg(rs.map((r) => r.pass), w) - wavg(rs.map((r) => passRate(r.prevMean)), w) };
+    const w = rs.map((r) => r.stats?.n ?? 0);
+    const pass = wavg(rs.map((r) => r.pass), w);
+    return { grade: g, pass, change: pass - wavg(rs.map((r) => r.prevPass), w) };
   });
 
   /* ---- marks submission ---- */
-  const outstanding = visible.flatMap((r) => data.subjects.map((s, si) => (!data.submitted[r.idx][si] ? { cls: r.id, subject: s } : null)).filter(Boolean) as { cls: string; subject: string }[]);
-  const depts = DEPARTMENTS.map((d) => {
+  const outstanding = visible.flatMap((r) => data.subjects
+    .map((s, si) => (data.offered[r.idx][si] && !data.submitted[r.idx][si] ? { cls: r.id, subject: s } : null))
+    .filter(Boolean) as { cls: string; subject: string }[]);
+
+  const deptDefs = [...DEPARTMENTS];
+  const known = new Set(DEPARTMENTS.flatMap((d) => d.subjects));
+  const others = data.subjects.filter((s) => !known.has(s));
+  if (others.length) deptDefs.push({ name: "Other subjects", subjects: others });
+  const depts = deptDefs.map((d) => {
     const cols = d.subjects.map((s) => data.subjects.indexOf(s)).filter((i) => i >= 0);
-    const total = visible.length * cols.length;
-    const done = visible.reduce((s, r) => s + cols.filter((c) => data.submitted[r.idx][c]).length, 0);
+    let total = 0, done = 0;
+    visible.forEach((r) => cols.forEach((c) => {
+      if (!data.offered[r.idx][c]) return;
+      total++;
+      if (data.submitted[r.idx][c]) done++;
+    }));
     return { name: d.name, done, total, pct: total ? (done / total) * 100 : 100 };
-  });
+  }).filter((d) => d.total > 0);
 
   /* ---- things that need the head's attention ---- */
   const attention = useMemo(() => {
     const items: { id: string; tone: "danger" | "warn" | "info"; text: string; sub: string; to: "heatmap" | "classes" | "marks" }[] = [];
+    const prevLabel = data.prevName ? `since ${data.prevName}` : "since the last assessment";
     const drops: { cls: string; subject: string; from: number; to: number }[] = [];
     visible.forEach((r) => data.subjects.forEach((s, si) => {
-      const d = data.means[r.idx][si] - data.prev[r.idx][si];
-      if (d <= -5) drops.push({ cls: r.id, subject: s, from: data.prev[r.idx][si], to: data.means[r.idx][si] });
+      const now = data.means[r.idx][si], before = data.prev[r.idx][si];
+      if (now !== null && before !== null && now - before <= -5) drops.push({ cls: r.id, subject: s, from: before, to: now });
     }));
     drops.sort((a, b) => (a.to - a.from) - (b.to - b.from)).slice(0, 2).forEach((d) =>
-      items.push({ id: `d-${d.cls}-${d.subject}`, tone: "danger", text: `${d.subject} in ${d.cls} fell ${f1(d.from - d.to)} points`, sub: `From ${f1(d.from)}% to ${f1(d.to)}% since last term`, to: "heatmap" }));
-    const low = [...visible].sort((a, b) => a.mean - b.mean)[0];
+      items.push({ id: `d-${d.cls}-${d.subject}`, tone: "danger", text: `${d.subject} in ${d.cls} fell ${f1(d.from - d.to)} points`, sub: `From ${f1(d.from)}% to ${f1(d.to)}% ${prevLabel}`, to: "heatmap" }));
+    const low = [...visible.filter((r) => r.hasMeans)].sort((a, b) => a.mean - b.mean)[0];
     if (low && low.mean < 58) items.push({ id: "low", tone: "warn", text: `Class ${low.id} is the lowest at ${f1(low.mean)}%`, sub: `${f1(TARGET - low.mean)} points under the school target of ${TARGET}%`, to: "classes" });
     if (k.outstanding > 0) items.push({ id: "marks", tone: "warn", text: `${k.outstanding} mark ${k.outstanding === 1 ? "set is" : "sets are"} still outstanding`, sub: "Results cannot be finalised until every set is in", to: "marks" });
-    const lowAtt = visible.filter((r) => r.attendance < 90).sort((a, b) => a.attendance - b.attendance)[0];
-    if (lowAtt) items.push({ id: "att", tone: "warn", text: `Attendance in ${lowAtt.id} is ${f1(lowAtt.attendance)}%`, sub: "Below the 90% expectation", to: "classes" });
-    const best = [...subjects].sort((a, b) => b.change - a.change)[0];
-    if (best && best.change >= 2) items.push({ id: "up", tone: "info", text: `${best.name} is up ${f1(best.change)} points`, sub: "The biggest improvement across the school this term", to: "heatmap" });
+    const lowAtt = visible.filter((r) => r.attendance !== null && r.attendance < 90).sort((a, b) => (a.attendance as number) - (b.attendance as number))[0];
+    if (lowAtt) items.push({ id: "att", tone: "warn", text: `Attendance in ${lowAtt.id} is ${f1(lowAtt.attendance as number)}%`, sub: "Below the 90% expectation", to: "classes" });
+    const best = [...ranked].sort((a, b) => b.change - a.change)[0];
+    if (best && best.change >= 2) items.push({ id: "up", tone: "info", text: `${best.name} is up ${f1(best.change)} points`, sub: "The biggest improvement across the school", to: "heatmap" });
     return items.slice(0, 5);
-  }, [visible, data, subjects, k.outstanding]);
+  }, [visible, data, ranked, k.outstanding]);
 
   /* ---- sorted class table ---- */
   const sorted = useMemo(() => [...visible].sort((a, b) => {
-    const val = (r: typeof a) => ({ class: r.id, learners: r.learners, mean: r.mean, change: r.change, pass: r.pass, attendance: r.attendance, marks: r.marks })[sort.key];
+    const val = (r: typeof a) => ({ class: r.id, learners: r.learners, mean: r.mean, change: r.change, pass: r.pass, attendance: r.attendance ?? -1, marks: r.marks })[sort.key];
     const va = val(a), vb = val(b);
     return (typeof va === "string" ? (va as string).localeCompare(vb as string) : (va as number) - (vb as number)) * sort.dir;
   }), [visible, sort]);
@@ -278,8 +377,13 @@ function AcademicOverviewContent({ getTermData = sampleTermData, currentTerm = 2
   const goTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
   const jump = (to: "heatmap" | "classes" | "marks") => goTo(`ao-${to}`);
 
-  const trendSeries = GRADES.map((g) => ({ grade: g, values: data.trend.byGrade[g] }));
-  const bestSubject = subjects[0]?.name, weakestSubject = subjects[subjects.length - 1]?.name;
+  /* only grades that have a mark at every assessment can be drawn as a line */
+  const trendSeries = GRADES
+    .map((g) => ({ grade: g, values: data.trend.byGrade[g] ?? [] }))
+    .filter((s) => s.values.length === data.trend.labels.length && s.values.every((v) => v !== null)) as { grade: Grade; values: number[] }[];
+  const canChart = data.trend.labels.length >= 2 && trendSeries.length > 0;
+
+  const bestSubject = ranked[0]?.name, weakestSubject = ranked[ranked.length - 1]?.name;
   /* plain function (not a component) so the header buttons keep keyboard focus after a sort */
   const sortTh = (key: SortKey, label: string, num?: boolean) => (
     <th key={key} scope="col" aria-sort={aria(key)} className={num ? "ss-num" : undefined}>
@@ -289,19 +393,27 @@ function AcademicOverviewContent({ getTermData = sampleTermData, currentTerm = 2
     </th>
   );
 
+  if (data.exams.length === 0) {
+    return (
+      <div className="ao-page">
+        <div className="ao-head"><div><h2 className="ao-title">Academic overview</h2>
+          <p className="ao-sub">No exam types have been set up for {data.yearLabel} yet. Add them on the Marks Entry page, then come back.</p></div></div>
+      </div>
+    );
+  }
+
   return (
-    <div className="ao-page">
+    <div className="ao-page" aria-busy={loading}>
       {/* ── Heading + filters ── */}
       <div className="ao-head">
         <div>
           <h2 className="ao-title">Academic overview</h2>
-          <p className="ao-sub">How the school is performing this term, where it is improving, and where to step in.</p>
+          <p className="ao-sub">How the school is performing, where it is improving, and where to step in.</p>
         </div>
         <div className="ao-filters ao-noprint">
-          <label className="ss-lab">Term
-            <select className="ss-input" value={term} onChange={(e) => setTerm(Number(e.target.value))}>
-              <option value={1}>Term 1</option>
-              <option value={2}>Term 2{currentTerm === 2 ? " (current)" : ""}</option>
+          <label className="ss-lab">Assessment
+            <select className="ss-input" value={data.examId ?? ""} onChange={(e) => onExam(Number(e.target.value))}>
+              {data.exams.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
             </select>
           </label>
           <div className="ss-lab">Grade
@@ -316,10 +428,16 @@ function AcademicOverviewContent({ getTermData = sampleTermData, currentTerm = 2
       </div>
 
       <div className="ss-chips ao-context">
-        <span className="ss-tag">Term {data.term} · {data.year}</span>
-        <span className="ss-tag muted">Compared with {data.term === 1 ? "Term 3 last year" : `Term ${data.term - 1}`}</span>
+        <span className="ss-tag">{data.examName} · {data.yearLabel}</span>
+        <span className="ss-tag muted">{data.prevName ? `Compared with ${data.prevName}` : "No earlier assessment to compare with"}</span>
         <span className="ss-tag muted">{visible.length} {visible.length === 1 ? "class" : "classes"} · {k.total} learners</span>
       </div>
+
+      {!hasAnyMarks && (
+        <p className="ss-note" role="status" style={{ margin: 0 }}>
+          No marks have been submitted for {data.examName} yet. The figures below fill in as teachers submit their results.
+        </p>
+      )}
 
       {/* ── KPIs ── */}
       <div className="ss-kpis">
@@ -327,13 +445,13 @@ function AcademicOverviewContent({ getTermData = sampleTermData, currentTerm = 2
           <div className="ss-kpi-label"><Icon name="chart" size={15} /> School mean score</div>
           <b>{f1(k.mean)}%</b>
           <div className="ss-bar" aria-hidden="true"><i style={{ width: `${Math.min(100, k.mean)}%` }} /></div>
-          <small><Delta v={k.mean - k.prevMean} /> vs previous term · target {TARGET}%</small>
+          <small><Delta v={k.mean - k.prevMean} /> vs previous · target {TARGET}%</small>
         </div>
         <div className="ss-card ss-kpi">
           <div className="ss-kpi-label"><Icon name="check" size={15} /> Pass rate (50% and above)</div>
           <b>{Math.round(k.pass)}%</b>
           <div className="ss-bar" aria-hidden="true"><i className="gold" style={{ width: `${Math.min(100, k.pass)}%` }} /></div>
-          <small><Delta v={k.pass - k.prevPass} unit=" pts" /> vs previous term</small>
+          <small><Delta v={k.pass - k.prevPass} unit=" pts" /> vs previous</small>
         </div>
         <div className="ss-card ss-kpi">
           <div className="ss-kpi-label"><Icon name="clip" size={15} /> Marks submitted</div>
@@ -345,7 +463,7 @@ function AcademicOverviewContent({ getTermData = sampleTermData, currentTerm = 2
           <div className="ss-kpi-label"><Icon name="alert" size={15} /> Learners below 40%</div>
           <b>{k.below}</b>
           <div className="ss-bar" aria-hidden="true"><i className="risk" style={{ width: `${k.total ? Math.min(100, (k.below / k.total) * 100 * 3) : 0}%` }} /></div>
-          <small><Delta v={k.below - k.prevBelow} invert unit="" /> vs previous term · {k.total ? Math.round((k.below / k.total) * 100) : 0}% of learners</small>
+          <small><Delta v={k.below - k.prevBelow} invert unit="" /> vs previous · {k.total ? Math.round((k.below / k.total) * 100) : 0}% of learners</small>
         </div>
       </div>
 
@@ -353,11 +471,17 @@ function AcademicOverviewContent({ getTermData = sampleTermData, currentTerm = 2
       <div className="ss-two">
         <Panel title="Performance trend" aside={<span className="ss-muted">Mean score by assessment</span>}>
           <div className="ao-pad">
-            <div className="ao-chart-wrap"><TrendChart labels={data.trend.labels} series={trendSeries} focus={grade} /></div>
-            <div className="ao-legend">
-              {trendSeries.map((s, i) => <span key={s.grade} className={`ao-key ao-s${i + 1}`}><i />Grade {s.grade}</span>)}
-              <span className="ao-key ao-kt"><i />School target {TARGET}%</span>
-            </div>
+            {canChart ? (
+              <>
+                <div className="ao-chart-wrap"><TrendChart labels={data.trend.labels} series={trendSeries} focus={grade} /></div>
+                <div className="ao-legend">
+                  {trendSeries.map((s, i) => <span key={s.grade} className={`ao-key ao-s${i + 1}`}><i />Grade {s.grade}</span>)}
+                  <span className="ao-key ao-kt"><i />School target {TARGET}%</span>
+                </div>
+              </>
+            ) : (
+              <p className="ss-empty">The trend appears once marks are in for at least two assessments.</p>
+            )}
           </div>
         </Panel>
 
@@ -367,11 +491,15 @@ function AcademicOverviewContent({ getTermData = sampleTermData, currentTerm = 2
               {bandRows.map((b) => (
                 <div key={b.grade} className={`ao-band-row${grade !== "all" && grade !== b.grade ? " is-dim" : ""}`}>
                   <span className="ao-band-l">Grade {b.grade}<small>{b.n} learners</small></span>
-                  <div className="ao-stack" role="img" aria-label={`Grade ${b.grade}: ${Math.round(b.share.exceeding * 100)}% exceeding, ${Math.round(b.share.meeting * 100)}% meeting, ${Math.round(b.share.approaching * 100)}% approaching, ${Math.round(b.share.below * 100)}% below expectation`}>
-                    {(["exceeding", "meeting", "approaching", "below"] as const).map((key) => (
-                      <i key={key} className={`b-${key}`} style={{ width: `${b.share[key] * 100}%` }}>{b.share[key] >= 0.09 ? `${Math.round(b.share[key] * 100)}%` : ""}</i>
-                    ))}
-                  </div>
+                  {b.marked === 0 ? (
+                    <span className="ss-muted">No marks yet</span>
+                  ) : (
+                    <div className="ao-stack" role="img" aria-label={`Grade ${b.grade}: ${Math.round(b.share.exceeding * 100)}% exceeding, ${Math.round(b.share.meeting * 100)}% meeting, ${Math.round(b.share.approaching * 100)}% approaching, ${Math.round(b.share.below * 100)}% below expectation`}>
+                      {(["exceeding", "meeting", "approaching", "below"] as const).map((key) => (
+                        <i key={key} className={`b-${key}`} style={{ width: `${b.share[key] * 100}%` }}>{b.share[key] >= 0.09 ? `${Math.round(b.share[key] * 100)}%` : ""}</i>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -399,23 +527,27 @@ function AcademicOverviewContent({ getTermData = sampleTermData, currentTerm = 2
       {/* ── Subjects + attention ── */}
       <div className="ss-two ao-two-b">
         <Panel title="Subject performance" aside={<span className="ss-muted">Ranked by school mean</span>}>
-          <ol className="ao-subjects">
-            {subjects.map((s, i) => (
-              <li key={s.name}>
-                <span className="ao-rank">{i + 1}</span>
-                <div className="ao-subj-main">
-                  <div className="ao-subj-top">
-                    <strong>{s.name}</strong>
-                    {s.name === bestSubject && <span className="ss-tag ok">Strongest</span>}
-                    {s.name === weakestSubject && <span className="ss-tag warn">Needs support</span>}
+          {ranked.length === 0 ? (
+            <p className="ss-empty ao-pad">No subject results yet.</p>
+          ) : (
+            <ol className="ao-subjects">
+              {ranked.map((s, i) => (
+                <li key={s.name}>
+                  <span className="ao-rank">{i + 1}</span>
+                  <div className="ao-subj-main">
+                    <div className="ao-subj-top">
+                      <strong>{s.name}</strong>
+                      {ranked.length > 1 && s.name === bestSubject && <span className="ss-tag ok">Strongest</span>}
+                      {ranked.length > 1 && s.name === weakestSubject && <span className="ss-tag warn">Needs support</span>}
+                    </div>
+                    <div className="ss-bar" aria-hidden="true"><i className={`ao-b-${barTone(s.mean)}`} style={{ width: `${s.mean}%` }} /></div>
                   </div>
-                  <div className="ss-bar" aria-hidden="true"><i className={`ao-b-${barTone(s.mean)}`} style={{ width: `${s.mean}%` }} /></div>
-                </div>
-                <b className="ao-subj-n">{f1(s.mean)}%</b>
-                <Delta v={s.change} />
-              </li>
-            ))}
-          </ol>
+                  <b className="ao-subj-n">{f1(s.mean)}%</b>
+                  <Delta v={s.change} />
+                </li>
+              ))}
+            </ol>
+          )}
         </Panel>
 
         <Panel title="Needs your attention" aside={<span className="ss-muted">{attention.length} {attention.length === 1 ? "item" : "items"}</span>}>
@@ -436,7 +568,7 @@ function AcademicOverviewContent({ getTermData = sampleTermData, currentTerm = 2
       </div>
 
       {/* ── Heatmap ── */}
-      <Panel id="ao-heatmap" title="Class by subject" aside={<span className="ss-muted">Mean score % · arrows show change from last term</span>}>
+      <Panel id="ao-heatmap" title="Class by subject" aside={<span className="ss-muted">Mean score % · arrows show change from the previous assessment</span>}>
         <div className="ao-pad">
           <div className="ss-scroll ao-scroll">
             <table className="ao-heat">
@@ -453,21 +585,26 @@ function AcademicOverviewContent({ getTermData = sampleTermData, currentTerm = 2
                   <tr key={r.id}>
                     <th scope="row">{r.id}</th>
                     {data.subjects.map((s, si) => {
-                      const v = data.means[r.idx][si], d = v - data.prev[r.idx][si];
+                      const v = data.means[r.idx][si];
+                      if (v === null) {
+                        return <td key={s} className="t0" title={data.offered[r.idx][si] ? `${s} · ${r.id}: no marks yet` : `${r.id} does not take ${s}`}>–</td>;
+                      }
+                      const before = data.prev[r.idx][si];
+                      const d = before === null ? 0 : v - before;
                       return (
-                        <td key={s} className={`t${tier(v)}`} title={`${s} · ${r.id}: ${f1(v)}% (${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(1)} vs last term)`}>
+                        <td key={s} className={`t${tier(v)}`} title={`${s} · ${r.id}: ${f1(v)}%${before === null ? "" : ` (${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(1)} vs previous)`}`}>
                           {Math.round(v)}
                           {Math.abs(d) >= 4 && <em className={d > 0 ? "up" : "down"} aria-label={d > 0 ? "up" : "down"}>{d > 0 ? "▲" : "▼"}</em>}
                         </td>
                       );
                     })}
-                    <td className={`ao-heat-mean t${tier(r.mean)}`}>{f1(r.mean)}</td>
+                    {r.hasMeans ? <td className={`ao-heat-mean t${tier(r.mean)}`}>{f1(r.mean)}</td> : <td className="ao-heat-mean t0">–</td>}
                   </tr>
                 ))}
                 <tr className="ao-heat-foot">
                   <th scope="row">School</th>
-                  {data.subjects.map((s) => { const m = subjects.find((x) => x.name === s)!.mean; return <td key={s}>{Math.round(m)}</td>; })}
-                  <td>{f1(k.mean)}</td>
+                  {data.subjects.map((s) => { const m = subjects.find((x) => x.name === s); return <td key={s}>{m?.has ? Math.round(m.mean) : "–"}</td>; })}
+                  <td>{hasAnyMarks ? f1(k.mean) : "–"}</td>
                 </tr>
               </tbody>
             </table>
@@ -503,18 +640,22 @@ function AcademicOverviewContent({ getTermData = sampleTermData, currentTerm = 2
               <tbody>
                 {sorted.map((r) => (
                   <tr key={r.id}>
-                    <td data-label="Class"><strong>{r.id}</strong><small>{r.teacher}</small></td>
+                    <td data-label="Class"><strong>{r.id}</strong>{r.teacher && <small>{r.teacher}</small>}</td>
                     <td data-label="Learners" className="ss-num">{r.learners}</td>
                     <td data-label="Mean">
-                      <div className="ao-meancell"><div className="ss-bar sm" aria-hidden="true"><i className={`ao-b-${barTone(r.mean)}`} style={{ width: `${r.mean}%` }} /></div><b>{f1(r.mean)}%</b></div>
+                      {r.hasMeans
+                        ? <div className="ao-meancell"><div className="ss-bar sm" aria-hidden="true"><i className={`ao-b-${barTone(r.mean)}`} style={{ width: `${r.mean}%` }} /></div><b>{f1(r.mean)}%</b></div>
+                        : <span className="ss-muted">No marks yet</span>}
                     </td>
-                    <td data-label="Change" className="ss-num"><Delta v={r.change} /></td>
-                    <td data-label="Pass rate" className="ss-num">{Math.round(r.pass)}%</td>
-                    <td data-label="Attendance" className={`ss-num${r.attendance < 90 ? " ao-low" : ""}`}>{f1(r.attendance)}%</td>
+                    <td data-label="Change" className="ss-num">{r.hasMeans ? <Delta v={r.change} /> : "–"}</td>
+                    <td data-label="Pass rate" className="ss-num">{r.stats ? `${Math.round(r.pass)}%` : "–"}</td>
+                    <td data-label="Attendance" className={`ss-num${r.attendance !== null && r.attendance < 90 ? " ao-low" : ""}`}>{r.attendance === null ? "–" : `${f1(r.attendance)}%`}</td>
                     <td data-label="Marks in">
-                      {r.done === data.subjects.length
-                        ? <span className="ss-tag ok">Complete</span>
-                        : <span className="ss-tag warn">{r.done}/{data.subjects.length} subjects</span>}
+                      {r.offered === 0
+                        ? <span className="ss-muted">No subjects</span>
+                        : r.done === r.offered
+                          ? <span className="ss-tag ok">Complete</span>
+                          : <span className="ss-tag warn">{r.done}/{r.offered} subjects</span>}
                     </td>
                   </tr>
                 ))}
@@ -529,6 +670,7 @@ function AcademicOverviewContent({ getTermData = sampleTermData, currentTerm = 2
         <div className="ao-pad ao-marks">
           <div className="ao-depts">
             <h4 className="ss-h4">By department</h4>
+            {depts.length === 0 && <p className="ss-empty">No subjects are assigned to these classes yet.</p>}
             {depts.map((d) => (
               <div key={d.name} className="ao-dept">
                 <div className="ao-dept-top"><span>{d.name}</span><b>{d.done}/{d.total}</b></div>
@@ -546,7 +688,7 @@ function AcademicOverviewContent({ getTermData = sampleTermData, currentTerm = 2
                   {outstanding.slice(0, 8).map((o) => <span key={o.cls + o.subject} className="ss-tag warn">{o.subject} · {o.cls}</span>)}
                   {outstanding.length > 8 && <span className="ss-tag muted">+{outstanding.length - 8} more</span>}
                 </div>
-                <p className="ss-note">Teachers are reminded from the marks page. Results can be released once every set is in.</p>
+                <p className="ss-note">Results can be released once every set is in.</p>
               </>
             )}
             {onNavigate && <button type="button" className="ss-btn ss-btn-primary ss-btn-sm ao-noprint ao-go" onClick={() => onNavigate("results")}>Open results <Icon name="arrow" size={14} /></button>}
@@ -561,12 +703,12 @@ function AcademicOverviewContent({ getTermData = sampleTermData, currentTerm = 2
 /* Default export: the page inside the shared HOI sidebar and header  */
 /* ------------------------------------------------------------------ */
 
-function AcademicOverview({ onNavigate, ...rest }: Props) {
+function AcademicOverview({ onNavigate }: Props) {
   const navigate = useNavigate();
   const go = onNavigate ?? (() => navigate("/Results/View/Results"));
   return (
     <Shell title="Academic Overview">
-      <AcademicOverviewContent {...rest} onNavigate={go} />
+      <AcademicOverviewContent onNavigate={go} />
     </Shell>
   );
 }
@@ -585,68 +727,4 @@ export function ComingSoon() {
       </div>
     </Shell>
   );
-}
-
-/* ==========================================================================
-   Sample data. Deterministic, so the page looks the same on every load.
-   Replace with a call to your API that returns a TermData.
-   ========================================================================== */
-
-function rng(seed: number) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-const SAMPLE_SUBJECTS = ["Mathematics", "English", "Kiswahili", "Physics", "Chemistry", "Biology", "History", "Geography", "Business", "CRE"];
-const SAMPLE_BASE = [58, 66, 63, 52, 55, 60, 67, 64, 66, 72];
-const SAMPLE_CLASSES: ClassRow[] = [
-  { id: "10A", grade: 10, teacher: "Ms. Achieng", learners: 44 },
-  { id: "10B", grade: 10, teacher: "Mr. Kamau", learners: 42 },
-  { id: "11A", grade: 11, teacher: "Ms. Wanjiru", learners: 40 },
-  { id: "11B", grade: 11, teacher: "Mr. Otieno", learners: 40 },
-  { id: "12A", grade: 12, teacher: "Mrs. Mwangi", learners: 38 },
-  { id: "12B", grade: 12, teacher: "Mr. Kiptoo", learners: 36 },
-];
-const GRADE_ADJ: Record<Grade, number> = { 10: 2, 11: 0, 12: -2 };
-const CLASS_ADJ = [1.5, -1, 2, -2, 3, -0.5];
-const CURRENT = 2;
-
-function sampleMeans(term: number): number[][] {
-  return SAMPLE_CLASSES.map((c, ci) => SAMPLE_SUBJECTS.map((s, si) => {
-    let v = SAMPLE_BASE[si] + GRADE_ADJ[c.grade] + CLASS_ADJ[ci] + term * 0.9 + (rng(1000 + ci * 97 + si * 13 + term * 7919)() - 0.5) * 8;
-    if (c.id === "11B" && s === "Chemistry" && term >= 2) v -= 9;
-    if (c.id === "12A" && s === "Mathematics" && term >= 2) v += 5;
-    if (c.id === "10B" && s === "English" && term >= 2) v -= 6;
-    return Math.round(Math.max(28, Math.min(92, v)) * 10) / 10;
-  }));
-}
-
-function sampleTermData(term: number): TermData {
-  const means = sampleMeans(term);
-  const prev = sampleMeans(term - 1);
-  const gradeMean = (m: number[][], g: Grade) => {
-    const idx = SAMPLE_CLASSES.map((c, i) => (c.grade === g ? i : -1)).filter((i) => i >= 0);
-    return wavg(idx.map((i) => avg(m[i])), idx.map((i) => SAMPLE_CLASSES[i].learners));
-  };
-  const labels = ["Opener", "CAT 1", "Mid-term", "CAT 2", "End of term"];
-  const byGrade = {} as Record<Grade, number[]>;
-  GRADES.forEach((g, gi) => {
-    const from = gradeMean(prev, g), to = gradeMean(means, g);
-    byGrade[g] = labels.map((_, i) => {
-      const base = from + ((to - from) * i) / (labels.length - 1);
-      const noise = i === labels.length - 1 ? 0 : (rng(77 + gi * 11 + i * 5 + term)() - 0.5) * 3;
-      return Math.round((base + noise) * 10) / 10;
-    });
-  });
-  return {
-    term, year: 2026, classes: SAMPLE_CLASSES, subjects: SAMPLE_SUBJECTS, means, prev,
-    attendance: SAMPLE_CLASSES.map((c, i) => Math.round((c.id === "11B" ? 87.6 : 91 + rng(300 + i + term)() * 6) * 10) / 10),
-    submitted: SAMPLE_CLASSES.map((_, ci) => SAMPLE_SUBJECTS.map((__, si) => (term === CURRENT ? rng(500 + ci * 31 + si)() > 0.13 : true))),
-    trend: { labels, byGrade },
-  };
 }
