@@ -130,7 +130,7 @@ export const MENU: MenuGroup[] = [
 export const ROLE_PERMS: Record<Role, string[]> = {
   HOI: [
     "dashboard.view", "approvals.review", "academic.overview", "students.view", "subjects.manage", "attendance.view",
-    "marks.review", "finance.overview", "fees.view", "payments.view", "reports.finance", "ai.insights", "ai.controls",
+    "marks.review","marks.enter", "finance.overview", "fees.view", "payments.view", "reports.finance", "ai.insights", "ai.controls",
     "messages.use", "announcements.view", "users.manage", "audit.view", "profile.view", "auth.logout",
   ],
   DEPUTY: [

@@ -94,6 +94,7 @@ function App() {
           <Route path="/Hoi/Finances" element={<HoiFinances />} />
           <Route path="/Hoi/Finances/Fee" element={<HoiFees />} />
           <Route path="/Hoi/Finances/Payments" element={<HoiPayments />} />
+          <Route path="/Finances/FeeStructure" element={<FeeStructure/>}/>
         </Route>
 
         {/* ---------- Teachers (and the heads) ---------- */}
@@ -137,6 +138,8 @@ function App() {
 
         {/* Anything else goes to the front door; the guards send people on from there. */}
         <Route path="*" element={<Navigate to="/" replace />} />
+        
+       
       </Routes>
     </>
   )
