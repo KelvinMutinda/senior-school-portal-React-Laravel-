@@ -54,5 +54,18 @@ return [
         'email'        => env('HOI_EMAIL'),
         'password'     => env('HOI_PASSWORD'),
     ],
+        /*
+    |--------------------------------------------------------------------------
+    | Finance account (inserted with FinanceSeeder)
+    |--------------------------------------------------------------------------
+    | Fill these in .env, run the seeder once, then delete FINANCE_PASSWORD
+    | from .env.
+    */
+    'finance' => [
+        'name'         => env('FINANCE_NAME', 'Finance Officer'),
+        'staff_number' => env('FINANCE_STAFF_NUMBER'),
+        'email'        => env('FINANCE_EMAIL'),
+        'password'     => env('FINANCE_PASSWORD'),
+    ],
 
 ];

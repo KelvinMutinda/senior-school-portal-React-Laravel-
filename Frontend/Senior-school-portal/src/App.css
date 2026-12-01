@@ -6339,3 +6339,31 @@ em.up { color: var(--green); } em.down { color: var(--red); }
   .ar2-exam header { flex-direction: column; align-items: flex-start; }
 }
 @media print { .ar2-top button, .ar2-term-bar .ss-link-btn { display: none; } }
+.fs-head, .fs-between { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.fs-body { display: flex; flex-direction: column; gap: 20px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.fs-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+.fs-tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.fs-tab { padding: 14px 16px; text-align: left; color: var(--ss-ink); cursor: pointer; }
+.fs-tab small, .fs-tab b { display: block; }
+.fs-tab small { color: var(--ss-muted); }
+.fs-tab b { font-size: 18px; }
+.fs-tab[aria-pressed="true"] { border-color: var(--ss-accent); box-shadow: 0 0 0 2px var(--ss-accent); }
+.fs-rows { display: flex; flex-direction: column; gap: 12px; padding-top: 18px; }
+.fs-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.fs-row > .ss-input:first-child { flex: 1; min-width: 180px; }
+.fs-row > .fs-amount { width: 180px; text-align: right; }
+.fs-scroll { overflow-x: auto; }
+.fs-num { text-align: right !important; white-space: nowrap; }
+.fs-end { justify-content: flex-end; }
+.py-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; }
+.py-total { padding: 16px 20px; }
+.py-total small, .py-total b { display: block; }
+.py-total small { color: var(--ss-muted); }
+.py-total b { font-size: 22px; color: var(--ss-ink); }
+.py-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.py-tools { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.py-search { flex: 1; min-width: 220px; }
+.py-scroll { overflow-x: auto; }
+.py-num { text-align: right !important; white-space: nowrap; }
+.py-history { background: var(--ss-tint); }
+.py-history .ss-table { margin: 0; background: var(--ss-surface); }

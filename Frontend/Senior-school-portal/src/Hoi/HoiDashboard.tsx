@@ -147,10 +147,27 @@ export const ROLE_PERMS: Record<Role, string[]> = {
   ],
 };
 
+/* Finance has its own short menu, so the other roles' sidebars are not affected.
+   Fee Management and Payments open the existing pages in Hoi/Finances. */
+const FINANCE_MENU: MenuGroup[] = [
+  { group: "Overview", items: [
+    { key: "dashboard", label: "Dashboard", desc: "Finance overview", route: "/Finances/Dashboard", perm: "dashboard.view", icon: "home" },
+  ] },
+  { group: "Finance", items: [
+    { key: "fee-structure", label: "Fee Structure", desc: "Termly and yearly fees", route: "/Finances/FeeStructure", perm: "fees.view", icon: "clipboard" },
+    { key: "fees", label: "Fee Management", desc: "Fees and items", route: "/Hoi/Finances/Fee", perm: "fees.view", icon: "wallet" },
+    { key: "invoices", label: "Invoices", desc: "Generate and view", route: "/Finances/Invoices", perm: "invoices.view", icon: "file" },
+    { key: "payments", label: "Payments and Receipts", desc: "Transactions and receipts", route: "/Finances/Payments", perm: "payments.view", icon: "receipt" },
+  ] },
+  { group: "Account", items: [
+    { key: "logout", label: "Logout", desc: "Sign out of the portal", route: "/auth/Login", perm: "auth.logout", icon: "logout", danger: true },
+  ] },
+];
+
 /** Filters MENU by the role's permissions and hides empty groups. */
 export function buildMenu(role: Role, extraPerms: string[] = []): MenuGroup[] {
   const perms = new Set([...ROLE_PERMS[role], ...extraPerms]);
-  return MENU
+  return (role === "FINANCE" ? FINANCE_MENU : MENU)
     .map((g) => ({ ...g, items: g.items.filter((i) => perms.has(i.perm)) }))
     .filter((g) => g.items.length > 0);
 }
@@ -251,9 +268,13 @@ export function DashboardLayout({
   const navigate = useNavigate();
   const location = useLocation();
 
+  // A signed-in finance officer keeps the finance sidebar, even on pages shared with the HOI.
+  const signedInRole = String((getUser() as { role?: string } | null)?.role ?? "").toUpperCase();
+  const menuRole: Role = signedInRole === "FINANCE" ? "FINANCE" : role;
+
   const menu = useMemo(
-    () => buildMenu(role, role === "TEACHER" && isClassTeacher ? ["report.comment"] : []),
-    [role, isClassTeacher],
+    () => buildMenu(menuRole, menuRole === "TEACHER" && isClassTeacher ? ["report.comment"] : []),
+    [menuRole, isClassTeacher],
   );
 
   // Highlight the sidebar item that matches the current URL (case-insensitive)

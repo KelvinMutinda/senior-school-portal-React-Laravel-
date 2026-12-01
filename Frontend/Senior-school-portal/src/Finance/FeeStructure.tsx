@@ -1,7 +1,8 @@
-import React, { useState } from 'react'
+import { useState } from 'react'
+
 import {
-  FeeItem,
-  FeeStructureData,
+  type FeeItem,
+  type FeeStructureData,
   GRADES,
   TERMS,
   YEARS,
@@ -29,9 +30,6 @@ const createStructure = (year: number, grade: string): FeeStructureData => ({
 })
 
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-
-const inputClass =
-  'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-100'
 
 function FeeStructure({ onSave, onPublish }: Props) {
   const [year, setYear] = useState(2027)
@@ -122,178 +120,102 @@ function FeeStructure({ onSave, onPublish }: Props) {
   ]
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold text-slate-900">Fee Structure</h1>
-          <p className="text-sm text-slate-500">Set termly fees. Yearly totals are calculated for you.</p>
-        </div>
-        <span
-          className={`rounded-full px-3 py-1 text-xs font-medium ${
-            status === 'published' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-          }`}
-        >
+    <>
+      <div className="fs-head">
+        <p className="ss-muted">Set termly fees. Yearly totals are calculated for you.</p>
+        <span className={`ss-tag ${status === 'published' ? 'ok' : 'warn'}`}>
           {status === 'published' ? 'Published' : 'Draft'}
         </span>
-      </header>
+      </div>
 
-      <fieldset disabled={busy} className="min-w-0 space-y-6">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <label className="text-sm font-medium text-slate-700">
+      <fieldset disabled={busy} className="fs-body">
+        <div className="fs-filters">
+          <label className="ss-lab">
             Academic year
-            <select
-              className={`${inputClass} mt-1`}
-              value={year}
-              onChange={(e) => {
-                setYear(Number(e.target.value))
-                setMessage(null)
-              }}
-            >
-              {YEARS.map((y) => (
-                <option key={y} value={y}>{y}</option>
-              ))}
+            <select className="ss-input" value={year} onChange={(e) => { setYear(Number(e.target.value)); setMessage(null) }}>
+              {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
             </select>
           </label>
-          <label className="text-sm font-medium text-slate-700">
-            Grade / Class
-            <select
-              className={`${inputClass} mt-1`}
-              value={grade}
-              onChange={(e) => {
-                setGrade(e.target.value)
-                setMessage(null)
-              }}
-            >
-              {GRADES.map((g) => (
-                <option key={g} value={g}>{g}</option>
-              ))}
+          <label className="ss-lab">
+            Grade
+            <select className="ss-input" value={grade} onChange={(e) => { setGrade(e.target.value); setMessage(null) }}>
+              {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
             </select>
           </label>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="fs-tabs">
           {tabs.map((tab) => (
-            <button
-              key={tab.label}
-              type="button"
-              aria-pressed={view === tab.id}
-              onClick={() => setView(tab.id)}
-              className={`rounded-xl border p-4 text-left transition ${
-                view === tab.id
-                  ? 'border-emerald-600 bg-emerald-50'
-                  : 'border-slate-200 bg-white hover:border-slate-300'
-              }`}
-            >
-              <span className="block text-sm text-slate-500">{tab.label}</span>
-              <span className="block text-lg font-semibold text-slate-900">{formatMoney(tab.total)}</span>
+            <button key={tab.label} type="button" aria-pressed={view === tab.id} onClick={() => setView(tab.id)}
+              className="ss-card fs-tab">
+              <small>{tab.label}</small>
+              <b>{formatMoney(tab.total)}</b>
             </button>
           ))}
         </div>
 
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <article className="ss-card ss-panel">
           {view === 'year' ? (
-            <table className="w-full text-sm">
-              <thead className="bg-slate-50 text-slate-600">
-                <tr>
-                  <th className="px-4 py-3 text-left font-medium">Fee item</th>
-                  {TERMS.map((term) => (
-                    <th key={term} className="px-4 py-3 text-right font-medium">{term}</th>
-                  ))}
-                  <th className="px-4 py-3 text-right font-medium">Year total</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-slate-800">
-                {items.map((item) => (
-                  <tr key={item.id}>
-                    <td className="px-4 py-3">{item.name || 'Unnamed item'}</td>
-                    {item.amounts.map((amount, i) => (
-                      <td key={i} className="whitespace-nowrap px-4 py-3 text-right">{formatMoney(amount)}</td>
-                    ))}
-                    <td className="whitespace-nowrap px-4 py-3 text-right font-medium">
-                      {formatMoney(itemTotal(item))}
-                    </td>
+            <div className="fs-scroll">
+              <table className="ss-table">
+                <thead>
+                  <tr>
+                    <th>Fee item</th>
+                    {TERMS.map((term) => <th key={term} className="fs-num">{term}</th>)}
+                    <th className="fs-num">Year total</th>
                   </tr>
-                ))}
-              </tbody>
-              <tfoot className="border-t border-slate-200 bg-slate-50 font-semibold text-slate-900">
-                <tr>
-                  <td className="px-4 py-3">Total</td>
-                  {TERMS.map((term, i) => (
-                    <td key={term} className="whitespace-nowrap px-4 py-3 text-right">
-                      {formatMoney(termTotal(items, i))}
-                    </td>
+                </thead>
+                <tbody>
+                  {items.map((item) => (
+                    <tr key={item.id}>
+                      <td>{item.name || 'Unnamed item'}</td>
+                      {item.amounts.map((amount, i) => <td key={i} className="fs-num">{formatMoney(amount)}</td>)}
+                      <td className="fs-num"><strong>{formatMoney(itemTotal(item))}</strong></td>
+                    </tr>
                   ))}
-                  <td className="whitespace-nowrap px-4 py-3 text-right">{formatMoney(yearTotal(items))}</td>
-                </tr>
-              </tfoot>
-            </table>
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <th>Total</th>
+                    {TERMS.map((term, i) => <th key={term} className="fs-num">{formatMoney(termTotal(items, i))}</th>)}
+                    <th className="fs-num">{formatMoney(yearTotal(items))}</th>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
           ) : (
-            <div className="space-y-3 p-4">
+            <div className="fs-rows">
               {items.map((item) => (
-                <div key={item.id} className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                  <input
-                    className={inputClass}
-                    aria-label="Fee item name"
-                    placeholder="Fee item, e.g. Transport"
-                    value={item.name}
-                    onChange={(e) => updateName(item.id, e.target.value)}
-                  />
-                  <input
-                    className={`${inputClass} text-right sm:w-48`}
-                    type="number"
-                    min="0"
-                    inputMode="decimal"
+                <div key={item.id} className="fs-row">
+                  <input className="ss-input" aria-label="Fee item name" placeholder="Fee item, e.g. Transport"
+                    value={item.name} onChange={(e) => updateName(item.id, e.target.value)} />
+                  <input className="ss-input fs-amount" type="number" min="0" inputMode="decimal" placeholder="0"
                     aria-label={`${item.name || 'Item'} amount for ${TERMS[view]}`}
-                    placeholder="0"
-                    value={item.amounts[view] || ''}
-                    onChange={(e) => updateAmount(item.id, view, e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => removeItem(item.id)}
-                    className="self-end rounded-lg px-3 py-2 text-sm text-red-600 hover:bg-red-50 sm:self-auto"
-                  >
-                    Remove
-                  </button>
+                    value={item.amounts[view] || ''} onChange={(e) => updateAmount(item.id, view, e.target.value)} />
+                  <button type="button" className="ss-btn ss-btn-sm" onClick={() => removeItem(item.id)}>Remove</button>
                 </div>
               ))}
-              {items.length === 0 && <p className="text-sm text-slate-500">No fee items yet.</p>}
-              <div className="flex flex-wrap justify-between gap-2 pt-2">
-                <button type="button" onClick={addItem} className="text-sm font-medium text-emerald-700 hover:underline">
-                  + Add fee item
-                </button>
-                <button type="button" onClick={() => copyToAllTerms(view)} className="text-sm text-slate-600 hover:underline">
+              {items.length === 0 && <p className="ss-empty">No fee items yet.</p>}
+              <div className="fs-between">
+                <button type="button" className="ss-link-btn" onClick={addItem}>+ Add fee item</button>
+                <button type="button" className="ss-link-btn" onClick={() => copyToAllTerms(view)}>
                   Copy {TERMS[view]} to all terms
                 </button>
               </div>
             </div>
           )}
-        </div>
+        </article>
 
         {message && (
-          <p role="status" className={`text-sm ${message.error ? 'text-red-600' : 'text-emerald-700'}`}>
-            {message.text}
-          </p>
+          <p role="status" className={message.error ? 'ss-field-err' : 'ss-sent'}>{message.text}</p>
         )}
 
-        <div className="flex justify-end gap-3">
-          <button
-            type="button"
-            onClick={() => submit(false)}
-            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            Save draft
-          </button>
-          <button
-            type="button"
-            onClick={() => submit(true)}
-            className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
-          >
-            Publish to learners
-          </button>
+        <div className="ss-btn-row fs-end">
+          <button type="button" className="ss-btn" onClick={() => submit(false)}>Save draft</button>
+          <button type="button" className="ss-btn ss-btn-primary" onClick={() => submit(true)}>Publish to learners</button>
         </div>
       </fieldset>
-    </div>
+    </>
   )
 }
 

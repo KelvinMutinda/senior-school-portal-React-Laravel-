@@ -43,7 +43,10 @@ import { getUser } from './api/authApi'
 import type { PortalRole } from './api/authApi'
 import LearnerPage from "./pages/learner/LearnerPage";
 import Profile from "./Student/Profile";
-import TeacherProfile from './Teachers/TeacherProfile'
+import TeacherProfile from './Teachers/TeacherProfile';
+import { FeeStructurePage, InvoicesPage } from "./Finance/FinancePages";
+
+
 
 
 
@@ -88,6 +91,8 @@ function App() {
         {/* ---------- Finance (and the heads, who oversee it) ---------- */}
         <Route element={<ProtectedRoute roles={["FINANCE"]} />}>
           <Route path="/Finances/Dashboard" element={<FinanceDashboard />} />
+          <Route path="/Finances/FeeStructure" element={<FeeStructurePage />} />
+          <Route path="/Finances/Invoices" element={<InvoicesPage />} />
         </Route>
         <Route element={<ProtectedRoute roles={MONEY} />}>
           <Route path="/Finance/Reports" element={<FinanceReports />} />

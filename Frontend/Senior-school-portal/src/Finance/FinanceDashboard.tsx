@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { DashboardLayout, type LayoutUser } from "../Hoi/HoiDashboard";
+import { BarList, DonutChart, LineChart, type Slice } from "./FinanceCharts";
 
 /* ==========================================================================
    FinanceDashboard
@@ -56,7 +58,20 @@ interface TrendPoint {
   collected: number;
 }
 
+interface TrialRow {
+  account: string;
+  debit: number;
+  credit: number;
+}
+
 export interface FinanceData {
+  methods: Slice[];
+  grades: { grade: string; expected: number; collected: number }[];
+  ageing: Slice[];
+  feeItems: Slice[];
+  daily: Slice[];
+  invoices: Slice[];
+  trialBalance: TrialRow[];
   expected: number;
   collected: number;
   overdueCount: number;
@@ -89,6 +104,48 @@ export interface FinanceDashboardProps {
 /* ---------- Sample data (replace with API results) ---------- */
 
 const SAMPLE: FinanceData = {
+  methods: [
+    { label: "Mobile money", value: 3_400_000 },
+    { label: "Bank deposit", value: 2_200_000 },
+    { label: "Cash", value: 500_000 },
+  ],
+  grades: [
+    { grade: "Grade 10", expected: 2_800_000, collected: 2_300_000 },
+    { grade: "Grade 11", expected: 2_600_000, collected: 2_050_000 },
+    { grade: "Grade 12", expected: 2_400_000, collected: 1_750_000 },
+  ],
+  ageing: [
+    { label: "Not yet due", value: 900_000 },
+    { label: "1 to 30 days", value: 420_000 },
+    { label: "31 to 60 days", value: 270_000 },
+    { label: "Over 60 days", value: 110_000 },
+  ],
+  feeItems: [
+    { label: "Tuition", value: 3_500_000 },
+    { label: "Lunch", value: 1_400_000 },
+    { label: "Activity", value: 700_000 },
+    { label: "Examination", value: 500_000 },
+  ],
+  daily: [
+    { label: "Monday", value: 214_000 },
+    { label: "Tuesday", value: 168_500 },
+    { label: "Wednesday", value: 96_000 },
+    { label: "Thursday", value: 132_000 },
+    { label: "Friday", value: 187_500 },
+  ],
+  invoices: [
+    { label: "Fully paid", value: 268 },
+    { label: "Partly paid", value: 121 },
+    { label: "Unpaid", value: 23 },
+  ],
+  trialBalance: [
+    { account: "Cash at bank", debit: 5_600_000, credit: 0 },
+    { account: "Cash in hand", debit: 500_000, credit: 0 },
+    { account: "Fees receivable", debit: 1_700_000, credit: 0 },
+    { account: "Operating expenses", debit: 4_200_000, credit: 0 },
+    { account: "Fee income", debit: 0, credit: 7_800_000 },
+    { account: "Accumulated fund", debit: 0, credit: 4_200_000 },
+  ],
   expected: 7_800_000,
   collected: 6_100_000,
   overdueCount: 23,
@@ -128,6 +185,13 @@ const SAMPLE: FinanceData = {
 
 const METHODS: Method[] = ["Cash", "Bank deposit", "Mobile money"];
 
+const MODULES = [
+  { key: "fee-structure", route: "/Finances/FeeStructure", title: "Fee structure", text: "Termly and yearly fees" },
+  { key: "fees", route: "/Hoi/Finances/Fee", title: "Fee management", text: "Balances, waivers, discounts" },
+  { key: "invoices", route: "/Finances/Invoices", title: "Invoices", text: "Bill learners" },
+  { key: "payments", route: "/Finances/Payments", title: "Payments and receipts", text: "Record and print" },
+];
+
 const kes = (n: number) => `KES ${n.toLocaleString("en-KE")}`;
 const kesShort = (n: number) => (n >= 1_000_000 ? `KES ${(n / 1_000_000).toFixed(1)}M` : `KES ${Math.round(n / 1000)}K`);
 const greeting = () => {
@@ -147,13 +211,25 @@ function FinanceDashboard({
   onSendReminder,
   onRequestReversal,
 }: FinanceDashboardProps) {
-  const go = (route: string, key = "") => onNavigate?.(route, key);
+  const navigate = useNavigate();
+  const go = (route: string, key = "") => {
+    if (onNavigate) onNavigate(route, key);
+    else navigate(route);
+  };
 
   /* derived */
   const outstanding = data.expected - data.collected;
   const rate = Math.round((data.collected / Math.max(1, data.expected)) * 100);
   const openQueries = data.queries.length;
   const maxTrend = Math.max(...data.trend.map((t) => Math.max(t.expected, t.collected)), 1);
+
+  const cumulative = (pick: (t: TrendPoint) => number) =>
+    data.trend.reduce<number[]>((acc, t) => [...acc, (acc[acc.length - 1] ?? 0) + pick(t)], []);
+  const debitTotal = data.trialBalance.reduce((s, r) => s + r.debit, 0);
+  const creditTotal = data.trialBalance.reduce((s, r) => s + r.credit, 0);
+  const balanced = Math.abs(debitTotal - creditTotal) < 0.005;
+  const invoiceCount = data.invoices.reduce((s, i) => s + i.value, 0);
+  const weekTotal = data.daily.reduce((s, d) => s + d.value, 0);
 
   /* record payment form */
   const [learner, setLearner] = useState("");
@@ -221,7 +297,7 @@ function FinanceDashboard({
           </p>
           <div className="ss-hero-btns">
             <button type="button" className="ss-btn ss-btn-gold" onClick={focusPayment}>Record payment</button>
-            <button type="button" className="ss-btn ss-btn-ghost" onClick={() => go("/finance/invoices", "invoices")}>Generate invoice</button>
+            <button type="button" className="ss-btn ss-btn-ghost" onClick={() => go("/Finances/invoices", "invoices")}>Generate invoice</button>
           </div>
         </div>
         <div className="ss-hero-stats">
@@ -259,12 +335,22 @@ function FinanceDashboard({
         </article>
       </section>
 
+      {/* Module shortcuts */}
+      <nav className="fc-modules" aria-label="Finance modules">
+        {MODULES.map((m) => (
+          <button type="button" key={m.key} onClick={() => go(m.route, m.key)}>
+            <strong>{m.title}</strong>
+            <small>{m.text}</small>
+          </button>
+        ))}
+      </nav>
+
       {/* Trend + record payment */}
       <section className="ss-two">
         <article className="ss-card ss-panel">
           <header>
             <h3>Payment trend</h3>
-            <button type="button" className="ss-link-btn" onClick={() => go("/finance/reports", "fin-reports")}>Reports</button>
+            <button type="button" className="ss-link-btn" onClick={() => go("/Finances/reports", "fin-reports")}>Reports</button>
           </header>
           <div className="ss-legend">
             <span><i className="exp" /> Expected</span>
@@ -317,12 +403,103 @@ function FinanceDashboard({
         </article>
       </section>
 
+      {/* Cumulative + method */}
+      <section className="ss-two">
+        <article className="ss-card ss-panel">
+          <header><h3>Cumulative collections</h3></header>
+          <LineChart
+            labels={data.trend.map((t) => t.month)}
+            series={[
+              { name: "Collected", values: cumulative((t) => t.collected) },
+              { name: "Expected", values: cumulative((t) => t.expected) },
+            ]}
+          />
+        </article>
+        <article className="ss-card ss-panel">
+          <header><h3>Collections by method</h3></header>
+          <DonutChart data={data.methods} label="Collections by payment method" />
+        </article>
+      </section>
+
+      {/* Grade + fee item */}
+      <section className="ss-two">
+        <article className="ss-card ss-panel">
+          <header><h3>Collection rate by grade</h3></header>
+          <BarList
+            max={100}
+            data={data.grades.map((g) => {
+              const pct = Math.round((g.collected / Math.max(1, g.expected)) * 100);
+              return { label: g.grade, value: pct, note: `${pct}% · ${kesShort(g.collected)} of ${kesShort(g.expected)}` };
+            })}
+          />
+        </article>
+        <article className="ss-card ss-panel">
+          <header><h3>Collections by fee item</h3></header>
+          <BarList data={data.feeItems} />
+        </article>
+      </section>
+
+      {/* Ageing + invoices */}
+      <section className="ss-two">
+        <article className="ss-card ss-panel">
+          <header><h3>Outstanding by age</h3></header>
+          <BarList data={data.ageing} />
+        </article>
+        <article className="ss-card ss-panel">
+          <header>
+            <h3>Invoice status ({invoiceCount})</h3>
+            <button type="button" className="ss-link-btn" onClick={() => go("/Finances/Invoices", "invoices")}>Invoices</button>
+          </header>
+          <DonutChart data={data.invoices} label="Invoices by payment status" format={(n) => String(n)} />
+        </article>
+      </section>
+
+      {/* Daily + trial balance */}
+      <section className="ss-two">
+        <article className="ss-card ss-panel">
+          <header>
+            <h3>This week's collections</h3>
+            <strong>{kes(weekTotal)}</strong>
+          </header>
+          <BarList data={data.daily} />
+        </article>
+        <article className="ss-card ss-panel">
+          <header>
+            <h3>Trial balance</h3>
+            <span className={`ss-tag ${balanced ? "" : "warn"}`}>{balanced ? "Balanced" : "Not balanced"}</span>
+          </header>
+          <div className="fc-scroll">
+            <table className="ss-table">
+              <thead>
+                <tr><th>Account</th><th className="fc-num">Debit</th><th className="fc-num">Credit</th></tr>
+              </thead>
+              <tbody>
+                {data.trialBalance.map((r) => (
+                  <tr key={r.account}>
+                    <td>{r.account}</td>
+                    <td className="fc-num">{r.debit ? kes(r.debit) : "-"}</td>
+                    <td className="fc-num">{r.credit ? kes(r.credit) : "-"}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th>Total</th>
+                  <th className="fc-num">{kes(debitTotal)}</th>
+                  <th className="fc-num">{kes(creditTotal)}</th>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </article>
+      </section>
+
       {/* Transactions + overdue */}
       <section className="ss-two">
         <article className="ss-card ss-panel">
           <header>
             <h3>Recent transactions</h3>
-            <button type="button" className="ss-link-btn" onClick={() => go("/finance/payments", "payments")}>All payments</button>
+            <button type="button" className="ss-link-btn" onClick={() => go("/Finances/Payments", "payments")}>All payments</button>
           </header>
           <table className="ss-table">
             <thead>
@@ -346,7 +523,7 @@ function FinanceDashboard({
         <article className="ss-card ss-panel">
           <header>
             <h3>Overdue accounts</h3>
-            <button type="button" className="ss-link-btn" onClick={() => go("/finance/overdue", "overdue")}>View all</button>
+            <button type="button" className="ss-link-btn" onClick={() => go("/Finances/overdue", "overdue")}>View all</button>
           </header>
           <ul className="ss-list">
             {data.overdue.map((o) => (
@@ -373,7 +550,7 @@ function FinanceDashboard({
         <article className="ss-card ss-panel">
           <header>
             <h3>Fee structures</h3>
-            <button type="button" className="ss-link-btn" onClick={() => go("/finance/fees", "fees")}>Manage</button>
+            <button type="button" className="ss-link-btn" onClick={() => go("/Finances/FeeStructure", "fee-structure")}>Manage</button>
           </header>
           <table className="ss-table">
             <thead>
@@ -396,7 +573,7 @@ function FinanceDashboard({
         <article className="ss-card ss-panel">
           <header>
             <h3>Fee queries</h3>
-            <button type="button" className="ss-link-btn" onClick={() => go("/finance/queries", "queries")}>Inbox</button>
+            <button type="button" className="ss-link-btn" onClick={() => go("/Finances/queries", "queries")}>Inbox</button>
           </header>
           <ul className="ss-list">
             {data.queries.map((q) => (
@@ -406,7 +583,7 @@ function FinanceDashboard({
                   <small>{q.from} · {q.learner} · {q.age} ago</small>
                 </div>
                 <span className={`ss-tag ${q.status === "With HOI" ? "warn" : ""}`}>{q.status}</span>
-                <button type="button" className="ss-btn ss-btn-sm" onClick={() => go("/finance/queries", "queries")}>Reply</button>
+                <button type="button" className="ss-btn ss-btn-sm" onClick={() => go("/Finances/queries", "queries")}>Reply</button>
               </li>
             ))}
           </ul>
@@ -418,7 +595,7 @@ function FinanceDashboard({
         <article className="ss-card ss-panel">
           <header>
             <h3>Reconciliation, {data.reconciliation.period}</h3>
-            <button type="button" className="ss-link-btn" onClick={() => go("/finance/reconciliation", "reconcile")}>Open</button>
+            <button type="button" className="ss-link-btn" onClick={() => go("/Finances/reconciliation", "reconcile")}>Open</button>
           </header>
           <div className="ss-progress">
             <div className="ss-bar"><i style={{ width: `${data.reconciliation.matchedPct}%` }} /></div>
@@ -439,7 +616,7 @@ function FinanceDashboard({
           <header><h3>Quick actions</h3></header>
           <div className="ss-actions-row">
             <button type="button" className="ss-btn" onClick={focusPayment}>Record payment</button>
-            <button type="button" className="ss-btn" onClick={() => go("/finance/invoices", "invoices")}>Generate invoice</button>
+            <button type="button" className="ss-btn" onClick={() => go("/Finances/invoices", "invoices")}>Generate invoice</button>
             <button type="button" className="ss-btn" onClick={() => onExport?.("pdf")}>Export PDF</button>
             <button type="button" className="ss-btn" onClick={() => onExport?.("excel")}>Export Excel</button>
             <button type="button" className="ss-btn" onClick={() => go("/announcements", "announcements")}>Fee notice</button>
